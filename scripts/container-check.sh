@@ -216,7 +216,11 @@ print('after: ', json.dumps(posture))
 if ! command -v node >/dev/null 2>&1; then
   echo "no node on PATH: the session's own tool call is not exercised here"
 else
-timeout 180 node - "$port" <<'NODE' || { cat "$work/serve.log"; exit 1; }
+# GNU timeout, which macOS lacks (gtimeout with coreutils); the script's own
+# two-minute patience below bounds it where neither is installed
+bound=""
+for t in timeout gtimeout; do command -v "$t" >/dev/null 2>&1 && { bound="$t 180"; break; }; done
+$bound node - "$port" <<'NODE' || { cat "$work/serve.log"; exit 1; }
 const port = process.argv[2]
 const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`)
 let job = null

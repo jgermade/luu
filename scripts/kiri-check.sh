@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 1 of RECORD/2026-12-13.kiri-as-a-runtime.WIP.md, run rather than described:
+# Step 1 of RECORD/2026-12-13.kiri-as-a-runtime.completed.md, run rather than described:
 # whether kiri carries luu's worker with no code at all, through Docker's own CLI
 # pointed at kiri's context. luu does not clear the environment of the runtime it
 # spawns, so DOCKER_CONTEXT reaches every `docker` it runs.
@@ -68,7 +68,9 @@ say "1. --rm -i: stdin in, stdout out, and nothing left behind"
 [ -z "$(docker ps -aq --filter "ancestor=$image")" ] || echo "note: containers of $image still listed: $(docker ps -aq --filter "ancestor=$image" | tr '\n' ' ')"
 
 say "2. --network none"
-ifaces="$(run 'ls /sys/class/net | tr "\n" " "')"
+# interfaces are the symlinks: a kernel with bonding built in also lists a
+# regular file, bonding_masters, which is not one (kiri's 6.18 does)
+ifaces="$(run 'find /sys/class/net -mindepth 1 -maxdepth 1 -type l -exec basename {} \; | tr "\n" " "')"
 echo "interfaces: $ifaces"
 [ "$(echo $ifaces)" = "lo" ] || fail "--network none left more than lo: Runtime::cannot would have to say so"
 
