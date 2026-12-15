@@ -7,6 +7,7 @@ prompt, and what earns its place there.
 
 **[jgermade.github.io/luu](https://jgermade.github.io/luu/)** ·
 [demo](https://jgermade.github.io/luu/demo/) ·
+[styleguide](https://jgermade.github.io/luu/styleguide/) ·
 [design](luu-design.md) ·
 [releases](https://github.com/jgermade/luu/releases)
 

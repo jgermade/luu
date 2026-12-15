@@ -2152,7 +2152,8 @@ The rest follows from that:
   of a page that can be linked to, and an index that marks the one being read, its items under group headings when it is given them), `TabModal` (a
   modal whose head is its tabs, with a `bar` above its body for a search) and `SubModal` (a sheet
   out of a modal's head over its body, with or without tabs) — and
-  a demo of the components at `/theme/default/`, its sections in groups (Foundations, Display, Forms, Navigation · Overlays) — a folder path serves its `index.html`, and
+  a demo of the components at `/theme/default/` — on Pages too, at the same path, with
+  `/styleguide/` redirecting to it — its sections in groups (Foundations, Display, Forms, Navigation · Overlays) — a folder path serves its `index.html`, and
   without the slash redirects to it. Each of the demo's sections says how it is used:
   *Integrate* beside its title opens a modal of its own, a tab per component when it has
   several, each snippet the file of a parent component that uses it (`usage.js`), coloured by
@@ -3385,7 +3386,9 @@ directory, and only then renamed over the old one. `uninstall` keeps the state
 directory; `--purge` deletes it after asking, and without a terminal the answer is
 no. The landing page shows the one line and nothing else, because the script now
 says the rest. The script and the landing that shows it are `pages/`, the root of
-GitHub Pages; the replay of recorded sessions is under `demo/`. The landing says each thing in an
+GitHub Pages; the replay of recorded sessions is under `demo/`, and the default theme's demo — the
+styleguide — under `theme/default/`, where the app serves it, with `styleguide/` redirecting to it and
+linked from the landing's foot, and its header from 720px (see [`RECORD/2026-12-15.the-styleguide-on-pages.completed.md`](RECORD/2026-12-15.the-styleguide-on-pages.completed.md)). The landing says each thing in an
 inline SVG drawing and a line rather than a paragraph, opens on `luu serve` drawn in HTML playing one
 job (illustrated, and captioned so), and has auto, light and dark themes kept under the web UI's own
 `luu.theme`. See
