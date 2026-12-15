@@ -322,6 +322,7 @@ scripts/container-check.sh
 make smoke
 cd tests/smoke && npx playwright test                        # the static twin
 cd tests/smoke && npx playwright test -c gate.config.js      # the live server
+cd tests/smoke && npx playwright test -c pages.config.js     # _site/, under /luu/
 
 # the tool loop end to end without a model: one reply per model call
 cargo run --bin luu -- chat "what is in AGENTS.md?" --mock-delay-ms 0 \
@@ -714,7 +715,12 @@ the release with a `SHA256SUMS` beside the archives and deploys Pages. It has a
 is at the root — `index.html` and `setup.sh`, the one-line installer
 (`curl -fsSL https://jgermade.github.io/luu/setup.sh | sh`, which asks what to
 do — install, `reinstall`, `uninstall [--purge]` — when it has a terminal to ask
-on) — and the assembled `site/` goes beside it as `demo/`.
+on) — and the assembled `site/` goes beside it as `demo/`. The default theme's
+demo, the styleguide, is at `theme/default/`, the path the app serves it at, so
+its `../../vendor/jq79.js` and `../../logo.svg` are copied to the root beside it;
+`pages/styleguide/` redirects there with the anchor kept. `pages.config.js` serves
+`_site/` under `/luu/`, as Pages does, because a path that climbs too far only
+breaks under a prefix.
 The binaries are the four targets `setup.sh` installs, Linux built on the oldest
 Ubuntu runner for the glibc it links against, and every one a runner can execute
 is installed, reinstalled and uninstalled by `scripts/setup-check.sh` before it is
@@ -726,9 +732,11 @@ shellcheck -s sh pages/setup.sh
 ```
 
 See
-[`RECORD/2026-10-23.an-installer-and-a-landing.completed.md`](RECORD/2026-10-23.an-installer-and-a-landing.completed.md)
-and, for how the landing looks,
-[`RECORD/2026-10-27.a-landing-that-looks-like-an-agent.completed.md`](RECORD/2026-10-27.a-landing-that-looks-like-an-agent.completed.md).
+[`RECORD/2026-10-23.an-installer-and-a-landing.completed.md`](RECORD/2026-10-23.an-installer-and-a-landing.completed.md),
+for how the landing looks,
+[`RECORD/2026-10-27.a-landing-that-looks-like-an-agent.completed.md`](RECORD/2026-10-27.a-landing-that-looks-like-an-agent.completed.md),
+and for the styleguide,
+[`RECORD/2026-12-15.the-styleguide-on-pages.completed.md`](RECORD/2026-12-15.the-styleguide-on-pages.completed.md).
 
 **Do not edit the UI's `dist`-like output, because there isn't one.** `web/`
 is served as it is: `rust-embed` reads it from disk in debug builds and bakes it into

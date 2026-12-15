@@ -310,6 +310,12 @@ jobs:
       # `pages/` as it is, and the site assembled above under `demo/`. The
       # suites above keep serving `site/` at its own root, so neither knows the
       # other moved. Every push assembles it; only a release deploys it.
+      #
+      # And the themes, at `theme/` — the path the app serves them at, so the
+      # demo's `../../vendor/jq79.js` and `../../logo.svg` reach the root, which
+      # is why those two are copied there too. `styleguide/` is a redirect to
+      # the default theme, in `pages/`. See
+      # RECORD/2026-12-15.the-styleguide-on-pages.completed.md.
       - name: Assemble the Pages tree
         run: |
           set -euo pipefail
@@ -318,10 +324,24 @@ jobs:
           rm -rf _site && mkdir -p _site
           cp -R pages/. _site/
           cp -R site _site/demo
+          for path in theme vendor logo.svg; do
+            test ! -e "_site/$path" || { echo "::error::pages/ already has $path"; exit 1; }
+            cp -R "site/$path" "_site/$path"
+          done
           test -s _site/index.html
           test -s _site/setup.sh
           test -s _site/demo/index.html
           test -s _site/demo/api/sessions.json
+          test -s _site/theme/default/index.html
+          test -s _site/vendor/jq79.js
+          test -s _site/styleguide/index.html
+
+      # The Pages tree as Pages serves it — under `/luu/`, not at a root, which
+      # is where a path that climbs one level too far or starts with `/`
+      # breaks — for the styleguide and the theme it lands on.
+      - name: Smoke-test the Pages tree
+        working-directory: tests/smoke
+        run: npx playwright test -c pages.config.js
 
       - uses: actions/upload-artifact@v4
         with:
