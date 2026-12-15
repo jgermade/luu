@@ -3387,8 +3387,8 @@ directory; `--purge` deletes it after asking, and without a terminal the answer 
 no. The landing page shows the one line and nothing else, because the script now
 says the rest. The script and the landing that shows it are `pages/`, the root of
 GitHub Pages; the replay of recorded sessions is under `demo/`, and the default theme's demo — the
-styleguide — under `theme/default/`, where the app serves it, with `styleguide/` redirecting to it
-(see [`RECORD/2026-12-15.the-styleguide-on-pages.completed.md`](RECORD/2026-12-15.the-styleguide-on-pages.completed.md)). The landing says each thing in an
+styleguide — under `theme/default/`, where the app serves it, with `styleguide/` redirecting to it and
+linked from the landing's foot, and its header from 720px (see [`RECORD/2026-12-15.the-styleguide-on-pages.completed.md`](RECORD/2026-12-15.the-styleguide-on-pages.completed.md)). The landing says each thing in an
 inline SVG drawing and a line rather than a paragraph, opens on `luu serve` drawn in HTML playing one
 job (illustrated, and captioned so), and has auto, light and dark themes kept under the web UI's own
 `luu.theme`. See

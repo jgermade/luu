@@ -52,6 +52,24 @@ test("the styleguide lands on the theme's demo, and it mounts", async ({ page })
   expect(problems, `the page reported: ${problems.join(" | ")}`).toEqual([])
 })
 
+test("the landing links the styleguide, in its header and its foot", async ({ page }) => {
+  const problems = watch(page)
+  // The header's link is there from 720px; below that only the foot has it.
+  await page.setViewportSize({ width: 720, height: 800 })
+  await page.goto("/luu/")
+  await page.locator("nav.main").getByRole("link", { name: "Styleguide" }).click()
+  await expect(page).toHaveURL("/luu/theme/default/")
+  await expect(page.locator("#modals-title")).toContainText("Modals")
+
+  await page.setViewportSize({ width: 375, height: 800 })
+  await page.goto("/luu/")
+  await expect(page.locator("nav.main").getByRole("link", { name: "Styleguide" })).toBeHidden()
+  await page.locator("footer").getByRole("link", { name: "Styleguide" }).click()
+  await expect(page).toHaveURL("/luu/theme/default/")
+
+  expect(problems, `the page reported: ${problems.join(" | ")}`).toEqual([])
+})
+
 test("a section's anchor survives the redirect", async ({ page }) => {
   const problems = watch(page)
   await page.goto("/luu/styleguide/#tabs")
