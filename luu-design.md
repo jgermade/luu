@@ -1289,10 +1289,15 @@ three questions it asks (a held call, a plan, the step limit). It prints to the 
 scrollback and redraws only the last rows. The agent, the gate and the sessions are the server's, so
 a session begun here is in the page's history.
 
+`/new`, `/resume` and `/model` go through the API the page uses, always `beside` the current session;
+the last two bring a list that typing narrows. A session picked up is printed from its view, its last
+ten turns, and what it was waiting on is asked again.
+
 It uses the `luu serve` on `127.0.0.1:7878` (or `--url`) when that one's root holds the current
 folder, starting its session `beside` the current one so an open page does not move; otherwise it
 starts its own, a child on a free loopback port that ends when its stdin does. A second server beside
-a running one would load a local model twice.
+a running one would load a local model twice. A bearer token (`--auth-token-file`) goes only to a
+server named with `--url`; one with users is not supported.
 
 It matches on every `ServerMessage` with no wildcard: a message nobody drew does not compile. A key
 answers a question only 400 ms after it appeared and after the last key, and what a model or a file

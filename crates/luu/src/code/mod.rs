@@ -7,34 +7,35 @@
 
 mod app;
 mod editor;
+mod pick;
 mod reply;
 mod screen;
+mod server;
 
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use agent_core::protocol::{self, ClientMessage, ServerMessage};
+use agent_core::protocol::ServerMessage;
 use anyhow::{Context, Result, bail};
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste, EventStream};
-use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use futures_util::StreamExt;
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
-use app::{Action, App};
+use app::{Action, App, Ask};
+use pick::Choice;
 use screen::{Screen, dim, yellow};
-
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// Where `luu serve` listens when nothing says otherwise.
-const HERE: &str = "http://127.0.0.1:7878";
+use server::{Client, Destination, Joined, Server, Socket, Window, reach, send};
 
 #[derive(Debug, Default)]
 pub struct Options {
     /// The server to use and no other.
     pub url: Option<String>,
+    /// Its bearer token's file. Read with `url` and not without.
+    pub auth_token_file: Option<PathBuf>,
+    /// The folder there, under that server's root.
+    pub folder: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
 }
@@ -47,24 +48,40 @@ pub async fn run(options: Options) -> Result<()> {
         );
     }
     let here = std::env::current_dir().context("the working directory")?;
-    let (mut socket, hello, server) = reach(&options, &here).await?;
+    let (client, joined, server) = reach(&options, &here).await?;
+    let Joined {
+        mut socket, hello, ..
+    } = joined;
 
-    let folder = here.file_name().map_or_else(
-        || here.display().to_string(),
+    let folder = client.base.file_name().map_or_else(
+        || client.base.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let mut app = App::new(screen::plain(&folder));
+    // Its own server was told by its flags, and starts every session there.
+    let chosen = match &server {
+        Server::Own(_) => Destination::default(),
+        Server::Running(_) => Destination {
+            provider: options.provider.clone(),
+            model: options.model.clone(),
+        },
+    };
+    let mut app = App::new(screen::plain(&folder), chosen);
     let ServerMessage::Hello { backend, model, .. } = &hello else {
-        unreachable!("reach answers with the hello");
+        bail!("the server did not say hello first");
     };
     app.say(format!(
         "luu {} · {} · {}",
         env!("CARGO_PKG_VERSION"),
         screen::plain(model),
-        dim(&screen::plain(&here.display().to_string())),
+        dim(&screen::plain(&client.base.display().to_string())),
     ));
     if let Server::Running(url) = &server {
         app.say(dim(&format!("  in the luu already running at {url}")));
+    }
+    if client.in_the_clear() {
+        app.say(yellow(
+            "  over plain http: what is said here can be read on the way, a token included",
+        ));
     }
     if backend == "mock" {
         app.say(yellow(
@@ -73,7 +90,7 @@ pub async fn run(options: Options) -> Result<()> {
     }
     app.hear(hello, Instant::now());
 
-    let ended = talk(&mut app, &mut socket).await;
+    let ended = talk(&mut app, &client, &mut socket).await;
     let _ = socket.close(None).await;
     if let Server::Own(own) = server {
         own.stop().await;
@@ -107,7 +124,7 @@ impl Drop for Raw {
     }
 }
 
-async fn talk(app: &mut App, socket: &mut Socket) -> Result<()> {
+async fn talk(app: &mut App, client: &Client, socket: &mut Socket) -> Result<()> {
     let _raw = Raw::enter()?;
     let mut out = std::io::stdout();
     let mut screen = Screen::default();
@@ -117,14 +134,22 @@ async fn talk(app: &mut App, socket: &mut Socket) -> Result<()> {
     let mut frame = tokio::time::interval(Duration::from_millis(33));
     frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut seconds = 0;
+    // One thing is asked of the server at a time, beside the conversation and
+    // not in its way.
+    let mut asking: Option<JoinHandle<Result<Answer>>> = None;
+    let mut measuring: Option<JoinHandle<Option<Window>>> = None;
     let mut dirty = true;
     let ended = loop {
         tokio::select! {
             _ = frame.tick() => {
                 let now = seconds + 1;
                 // The clock in the status row.
-                dirty |= app.is_running() && now % 30 == 0;
+                dirty |= app.is_busy() && now % 30 == 0;
                 seconds = now;
+                if let Some(id) = app.unmeasured() {
+                    let client = client.clone();
+                    measuring = Some(tokio::spawn(async move { client.window(&id).await }));
+                }
                 if std::mem::take(&mut dirty) {
                     paint(app, &mut screen, &mut out)?;
                 }
@@ -134,6 +159,14 @@ async fn talk(app: &mut App, socket: &mut Socket) -> Result<()> {
                     dirty = true;
                     match app.typed(event, Instant::now()) {
                         Some(Action::Send(message)) => send(socket, &message).await?,
+                        Some(Action::Ask(ask)) => {
+                            asking = Some(tokio::spawn(answer(client.clone(), ask)));
+                        }
+                        Some(Action::Forget) => {
+                            if let Some(asking) = asking.take() {
+                                asking.abort();
+                            }
+                        }
                         Some(Action::Leave) => break Ok(()),
                         None => {}
                     }
@@ -158,6 +191,24 @@ async fn talk(app: &mut App, socket: &mut Socket) -> Result<()> {
                 }
                 Some(Ok(_)) => {}
             },
+            window = finished(&mut measuring) => {
+                dirty = true;
+                app.measured(window.flatten());
+            }
+            answer = finished(&mut asking) => {
+                dirty = true;
+                match answer.unwrap_or_else(|| Err(anyhow::anyhow!("the question was lost"))) {
+                    Err(error) => app.failed(&format!("{error:#}")),
+                    Ok(Answer::Choices(choices, said)) => app.offer(choices, said),
+                    Ok(Answer::Moved) => app.moved(),
+                    Ok(Answer::Joined(joined)) => {
+                        let Joined { socket: next, hello, view } = *joined;
+                        let mut left = std::mem::replace(socket, next);
+                        tokio::spawn(async move { left.close(None).await });
+                        app.joined(hello, view.as_deref(), Instant::now());
+                    }
+                }
+            }
             () = &mut told => break Ok(()),
         }
     };
@@ -186,12 +237,41 @@ fn paint(app: &mut App, screen: &mut Screen, out: &mut impl Write) -> Result<()>
     Ok(())
 }
 
-async fn send(socket: &mut Socket, message: &ClientMessage) -> Result<()> {
-    let text = serde_json::to_string(message).expect("a message always serializes");
-    socket
-        .send(Frame::Text(text.into()))
-        .await
-        .context("the server went away")
+/// What the server answered to an [`Ask`].
+enum Answer {
+    Choices(Vec<Choice>, Vec<String>),
+    Joined(Box<Joined>),
+    Moved,
+}
+
+async fn answer(client: Client, ask: Ask) -> Result<Answer> {
+    Ok(match ask {
+        Ask::Sessions { current } => Answer::Choices(client.sessions(&current).await?, Vec::new()),
+        Ask::Models { current } => {
+            let (choices, said) = client.models(&current).await?;
+            Answer::Choices(choices, said)
+        }
+        Ask::Start(to) => Answer::Joined(Box::new(client.start(&to).await?)),
+        Ask::Resume { id, live, to } => {
+            Answer::Joined(Box::new(client.resume(&id, live, &to).await?))
+        }
+        Ask::Move { id, to } => {
+            client.send_to(&id, &to).await?;
+            Answer::Moved
+        }
+    })
+}
+
+/// What a task came to, once it has, and never while there is none.
+async fn finished<T>(task: &mut Option<JoinHandle<T>>) -> Option<T> {
+    match task {
+        None => std::future::pending().await,
+        Some(running) => {
+            let done = running.await.ok();
+            *task = None;
+            done
+        }
+    }
 }
 
 /// A closed window or a `kill`: out through the same door, so the terminal is
@@ -212,198 +292,4 @@ async fn told_to_stop() {
         }
     }
     std::future::pending().await
-}
-
-// ---- the server ------------------------------------------------------------
-
-/// The server this process started, for as long as it is talked to. It ends
-/// when its stdin does, so it goes with this process however this one ends.
-struct Own {
-    child: tokio::process::Child,
-    url: String,
-}
-
-enum Server {
-    Own(Own),
-    /// The address of the one that was running.
-    Running(String),
-}
-
-impl Own {
-    async fn start(options: &Options) -> Result<Self> {
-        // Asked here if it has to be asked: the server has no terminal.
-        crate::config::dir();
-        let mut command =
-            tokio::process::Command::new(std::env::current_exe().context("where this luu is")?);
-        command
-            .args(["serve", "--bind", "127.0.0.1:0", "--exposure", "loopback"])
-            .arg("--until-stdin-closes")
-            // The flags say where it listens; these would contradict them. The
-            // working directory is this process's already.
-            .env_remove("LUU_AUTH_TOKEN_FILE")
-            .env_remove("LUU_ORIGIN")
-            .env_remove("LUU_WORKDIR")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Out of the terminal's group: a closed window hangs up on everything
-        // in it, and this one has model servers to stop first.
-        #[cfg(unix)]
-        command.process_group(0);
-        for (flag, value) in [
-            ("--provider", &options.provider),
-            ("--model", &options.model),
-        ] {
-            if let Some(value) = value {
-                command.arg(flag).arg(value);
-            }
-        }
-        let mut child = command.spawn().context("starting `luu serve`")?;
-        let mut stdout = BufReader::new(child.stdout.take().expect("piped")).lines();
-        let mut stderr = BufReader::new(child.stderr.take().expect("piped")).lines();
-        let said = tokio::spawn(async move {
-            let mut said: Vec<String> = Vec::new();
-            // Read to its end, or a full pipe would stop the server.
-            while let Ok(Some(line)) = stderr.next_line().await {
-                if said.len() < 200 {
-                    said.push(line);
-                }
-            }
-            said
-        });
-        while let Ok(Some(line)) = stdout.next_line().await {
-            if let Some(url) = line.strip_prefix("luu serve → ") {
-                let url = url.trim().to_string();
-                tokio::spawn(async move { while let Ok(Some(_)) = stdout.next_line().await {} });
-                return Ok(Self { child, url });
-            }
-        }
-        let said = said.await.unwrap_or_default().join("\n");
-        bail!("luu's server did not start:\n{said}")
-    }
-
-    async fn stop(mut self) {
-        drop(self.child.stdin.take());
-        if tokio::time::timeout(Duration::from_secs(10), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.start_kill();
-        }
-    }
-}
-
-/// A socket on a session in `here`, and the server it is on: this one's own,
-/// or the address of the one that was running.
-///
-/// The one already running is used where it can be, because a second beside it
-/// would load a local model a second time.
-async fn reach(options: &Options, here: &Path) -> Result<(Socket, ServerMessage, Server)> {
-    let url = options.url.as_deref().unwrap_or(HERE).trim_end_matches('/');
-    match join(url, options, here).await {
-        Ok((socket, hello)) => return Ok((socket, hello, Server::Running(url.to_string()))),
-        Err(error) if options.url.is_some() => return Err(error),
-        Err(_) => {}
-    }
-    let own = Own::start(options).await?;
-    match open(&own.url, None).await {
-        Ok((socket, hello)) => Ok((socket, hello, Server::Own(own))),
-        Err(error) => {
-            own.stop().await;
-            Err(error)
-        }
-    }
-}
-
-/// A new session in `here`, on the server at `url`.
-async fn join(url: &str, options: &Options, here: &Path) -> Result<(Socket, ServerMessage)> {
-    // No proxy: this is a request to a machine the person named, or to itself.
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(2))
-        .build()?;
-    let read = async |path: &str| -> Result<serde_json::Value> {
-        let answer = http
-            .get(format!("{url}{path}"))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .with_context(|| format!("no luu answers at {url}"))?;
-        if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
-            bail!("{url} asks for a token or a login, which luu code does not do yet");
-        }
-        answer
-            .error_for_status()?
-            .json()
-            .await
-            .with_context(|| format!("{url} is not a luu"))
-    };
-    let settings = read("/api/settings").await?;
-    let root = settings["root"]
-        .as_str()
-        .map(PathBuf::from)
-        .with_context(|| format!("{url} is not a luu"))?;
-    let here = here.canonicalize().context("the working directory")?;
-    let folder = here.strip_prefix(&root).map_err(|_| {
-        anyhow::anyhow!(
-            "the luu at {url} works in {}, and {} is not in it",
-            root.display(),
-            here.display()
-        )
-    })?;
-    // Where the page's own dialog would start one with nothing chosen.
-    let runtime = read("/api/postures").await?["default_runtime"].clone();
-    let answer = http
-        .post(format!("{url}/api/sessions"))
-        .json(&serde_json::json!({
-            "folder": folder.to_string_lossy(),
-            "provider": options.provider,
-            "model": options.model,
-            "runtime": runtime,
-            "beside": true,
-        }))
-        .send()
-        .await?;
-    if !answer.status().is_success() {
-        bail!("{url} did not start a session: {}", answer.text().await?);
-    }
-    let made: serde_json::Value = answer.json().await?;
-    let id = made["id"].as_str().context("a session with no name")?;
-    open(url, Some(id)).await
-}
-
-/// The protocol's socket, greeted.
-async fn open(url: &str, session: Option<&str>) -> Result<(Socket, ServerMessage)> {
-    let at = url
-        .strip_prefix("http")
-        .with_context(|| format!("{url} is not an http address"))?;
-    let query = session.map_or_else(String::new, |id| format!("?session={id}"));
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws{at}/ws{query}"))
-        .await
-        .with_context(|| format!("the socket at {url}"))?;
-    let first = tokio::time::timeout(Duration::from_secs(10), socket.next())
-        .await
-        .context("the server did not say hello")?;
-    let Some(Ok(Frame::Text(text))) = first else {
-        bail!("the server closed the socket before saying hello");
-    };
-    // The number before the message: a server that speaks another version may
-    // say hello in a shape this one cannot read.
-    let spoken = serde_json::from_str::<serde_json::Value>(&text)?["protocol"].as_u64();
-    if spoken != Some(protocol::VERSION.into()) {
-        bail!(
-            "the luu at {url} speaks protocol {}, and this one {}: they are different versions",
-            spoken.map_or("?".to_string(), |n| n.to_string()),
-            protocol::VERSION
-        );
-    }
-    send(
-        &mut socket,
-        &ClientMessage::Hello {
-            protocol: protocol::VERSION,
-            format: agent_core::record::FORMAT,
-        },
-    )
-    .await?;
-    Ok((socket, serde_json::from_str(&text)?))
 }

@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use agent_core::api::{SessionView, TurnView};
 use agent_core::job::Plan;
 use agent_core::protocol::{ClientMessage, Extension, Refusal, ServerMessage, TurnId};
 use agent_core::tools::CommandResult;
@@ -12,8 +13,10 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::Value;
 
 use super::editor::Editor;
+use super::pick::{Choice, List, Pick};
 use super::reply::{Piece, Reply};
 use super::screen::{Live, bold, cut, dim, green, plain, red, width, wrap, yellow};
+use super::server::{Destination, Window};
 
 /// How long after a question appears, or after the last key, a key answers it.
 /// A person typing the next prompt when a call is held must not allow it with
@@ -24,12 +27,68 @@ pub const SETTLE: Duration = Duration::from_millis(400);
 const SHOWN: usize = 200;
 /// Lines of a command's output shown under its result.
 const OUTPUT: usize = 6;
+/// Turns of a session picked up again that are printed.
+const RECALLED: usize = 10;
+
+const COMMANDS: [(&str, &str); 5] = [
+    ("/new", "a new session, in this folder"),
+    (
+        "/resume",
+        "one of this folder's sessions, where it was left",
+    ),
+    ("/model", "another model, for this session"),
+    ("/help", "this"),
+    ("/quit", "the same as Ctrl-D"),
+];
 
 /// What a key asked for.
 #[derive(Debug)]
 pub enum Action {
     Send(ClientMessage),
+    Ask(Ask),
+    /// The answer to the last [`Ask`] is not wanted any more.
+    Forget,
     Leave,
+}
+
+/// What is asked of the server beside the conversation. Answered with
+/// [`App::offer`], [`App::joined`], [`App::moved`] or [`App::failed`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    Sessions {
+        current: String,
+    },
+    Models {
+        current: String,
+    },
+    Start(Destination),
+    Resume {
+        id: String,
+        live: bool,
+        to: Destination,
+    },
+    Move {
+        id: String,
+        to: Destination,
+    },
+}
+
+impl Ask {
+    fn doing(&self) -> &'static str {
+        match self {
+            Self::Sessions { .. } => "looking for sessions",
+            Self::Models { .. } => "asking the providers",
+            Self::Start(_) => "starting a session",
+            Self::Resume { .. } => "opening the session",
+            Self::Move { .. } => "changing the model",
+        }
+    }
+
+    /// Whether to stop waiting undoes it: a list does nothing until picked
+    /// from.
+    fn is_a_look(&self) -> bool {
+        matches!(self, Self::Sessions { .. } | Self::Models { .. })
+    }
 }
 
 #[derive(Debug)]
@@ -86,10 +145,23 @@ pub struct App {
     last_key: Option<Instant>,
     leaving: bool,
     note: Option<&'static str>,
+    session: String,
+    /// Whether anything was asked in it: one with no turn has no history to
+    /// take to another model.
+    used: bool,
+    /// Where a new session sends, once somebody said.
+    chosen: Destination,
+    asking: Option<(Ask, Instant)>,
+    /// What was typed after the command, which narrows the list it brings.
+    narrowed: String,
+    list: Option<List>,
+    /// What the last turn sent, and the window.
+    window: Option<Window>,
+    stale: bool,
 }
 
 impl App {
-    pub fn new(folder: String) -> Self {
+    pub fn new(folder: String, chosen: Destination) -> Self {
         Self {
             done: Vec::new(),
             reply: Reply::default(),
@@ -104,11 +176,33 @@ impl App {
             last_key: None,
             leaving: false,
             note: None,
+            session: String::new(),
+            used: false,
+            chosen,
+            asking: None,
+            narrowed: String::new(),
+            list: None,
+            window: None,
+            stale: false,
         }
     }
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// Whether the status row has a clock.
+    pub fn is_busy(&self) -> bool {
+        self.is_running() || self.asking.is_some()
+    }
+
+    /// The session whose window is to be read again, once per turn.
+    pub fn unmeasured(&mut self) -> Option<String> {
+        std::mem::take(&mut self.stale).then(|| self.session.clone())
+    }
+
+    pub fn measured(&mut self, window: Option<Window>) {
+        self.window = window;
     }
 
     pub fn say(&mut self, line: impl Into<String>) {
@@ -126,8 +220,22 @@ impl App {
     /// compile, which is what keeps a second client of the protocol up to it.
     pub fn hear(&mut self, message: ServerMessage, now: Instant) {
         match message {
-            ServerMessage::Hello { model, turn, .. } => {
-                self.model = plain(&model);
+            ServerMessage::Hello {
+                model,
+                turn,
+                session,
+                ..
+            } => {
+                let session = session.unwrap_or_default();
+                let model = plain(&model);
+                // The same one again: it was moved from the page. From here,
+                // [`Self::moved`] says it.
+                let from_here = matches!(self.asking, Some((Ask::Move { .. }, _)));
+                if session == self.session && model != self.model && !from_here {
+                    self.say(dim(&format!("  from here on, {model}")));
+                }
+                self.session = session;
+                self.model = model;
                 self.running = turn.map(|_| now);
             }
             ServerMessage::TurnStarted { prompt, .. } => {
@@ -136,6 +244,7 @@ impl App {
                     self.print_prompt(&prompt);
                 }
                 self.running.get_or_insert(now);
+                self.used = true;
             }
             ServerMessage::Token { text, .. } => {
                 let pieces = self.reply.push(&text);
@@ -297,6 +406,7 @@ impl App {
             }
             ServerMessage::Ended { reason, usage, .. } => {
                 self.end_turn();
+                self.stale = true;
                 let took = self.running.take().map(|since| now - since);
                 match reason {
                     EndReason::Stop | EndReason::Other => {}
@@ -359,6 +469,8 @@ impl App {
     }
 
     fn ask(&mut self, question: Question, now: Instant) {
+        // A turn asked from the page, on this session: it waits on a person.
+        self.list = None;
         self.asked = Some(Asked {
             question,
             since: now,
@@ -411,6 +523,170 @@ impl App {
         }
     }
 
+    // ---- what the server answers -------------------------------------------
+
+    /// A list to choose from, and what else there is to say about it.
+    pub fn offer(&mut self, choices: Vec<Choice>, said: Vec<String>) {
+        let Some((ask, _)) = self.asking.take() else {
+            return;
+        };
+        for line in said {
+            self.say(dim(&format!("  {line}")));
+        }
+        let typed = std::mem::take(&mut self.narrowed);
+        let (title, none) = match ask {
+            Ask::Models { .. } => ("Model", "  no provider lists a model"),
+            _ => ("Resume", "  no other session in this folder"),
+        };
+        if choices.is_empty() {
+            self.say(dim(none));
+        } else if self.asked.is_none() {
+            self.list = Some(List::new(title, choices, typed));
+        }
+    }
+
+    /// The model changed. Two providers may call theirs the same, so both are
+    /// said; the hello that says the model comes before this or after.
+    pub fn moved(&mut self) {
+        if let Some((Ask::Move { to, .. }, _)) = self.asking.take() {
+            let model = to.model.as_deref().map_or(self.model.clone(), plain);
+            let provider = plain(to.provider.as_deref().unwrap_or_default());
+            self.say(dim(&format!("  from here on, {model} at {provider}")));
+            self.model = model;
+            self.chosen = to;
+        }
+    }
+
+    pub fn failed(&mut self, error: &str) {
+        self.asking = None;
+        self.say(format!("{} {}", red("✗"), plain(error)));
+    }
+
+    /// On another session: a new one, or one picked up with what was said.
+    pub fn joined(&mut self, hello: ServerMessage, view: Option<&SessionView>, now: Instant) {
+        let asked = self.asking.take().map(|(ask, _)| ask);
+        if let Some(Ask::Start(to)) = asked {
+            self.chosen = to;
+        }
+        self.reply = Reply::default();
+        self.calls.clear();
+        self.asked = None;
+        self.plan = None;
+        self.sent = None;
+        self.list = None;
+        self.window = None;
+        self.session.clear();
+        self.used = view.is_some_and(|view| !view.turns.is_empty());
+        self.stale = self.used;
+        self.hear(hello, now);
+        self.say("");
+        match view {
+            None => self.say(format!("New session · {}", self.model)),
+            Some(view) => {
+                let title = match crate::serve::unnamed(&view.title, &self.session) {
+                    true => "Picked up".to_string(),
+                    false => bold(&one_line(&view.title)),
+                };
+                self.say(format!("{title} · {}", self.model));
+                self.recall(view, now);
+            }
+        }
+    }
+
+    /// The end of a conversation picked up again, and what it is waiting on.
+    fn recall(&mut self, view: &SessionView, now: Instant) {
+        let from = view.turns.len().saturating_sub(RECALLED);
+        if from > 0 {
+            self.say(dim(&format!("  … {from} turns before")));
+        }
+        let last = view.turns.len().saturating_sub(1);
+        for (n, turn) in view.turns.iter().enumerate().skip(from) {
+            self.print_prompt(&turn.prompt);
+            self.retell(turn, n == last && self.is_running(), now);
+        }
+        // A plan is on the table until its round has an answer.
+        if let Some(round) = view.rounds.last().filter(|round| round.answer.is_none()) {
+            self.hear(
+                ServerMessage::PlanProposed {
+                    objective: round.objective.clone(),
+                    plan: round.plan.clone(),
+                    source: None,
+                },
+                now,
+            );
+        }
+    }
+
+    fn retell(&mut self, turn: &TurnView, running: bool, now: Instant) {
+        let waiting = turn.limit.is_some() || turn.tools.iter().any(|call| call.held.is_some());
+        // What a running turn is writing also comes by the socket, and how much
+        // of it is in both is not known.
+        let text = match running && !waiting {
+            true => {
+                self.say(dim("  under way: what it writes from here on is shown"));
+                ""
+            }
+            false => turn.text.as_str(),
+        };
+        // `at` counts in UTF-16, for the page.
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut told = 0;
+        for call in &turn.tools {
+            let until = call.at.unwrap_or(told).clamp(told, units.len());
+            self.tell(&String::from_utf16_lossy(&units[told..until]));
+            told = until;
+            let what = describe(&call.name, &call.arguments);
+            if let Some(refused) = &call.held {
+                self.hear(
+                    ServerMessage::CallHeld {
+                        turn: turn.turn,
+                        step: call.step,
+                        index: call.index,
+                        name: call.name.clone(),
+                        arguments: call.arguments.clone(),
+                        refused: refused.clone(),
+                        unheld: call.unheld.clone(),
+                    },
+                    now,
+                );
+            }
+            match &call.verdict {
+                Some(verdict) if verdict.allowed && call.error.is_none() => {
+                    self.say(format!("{} {what}", green("✓")));
+                }
+                Some(_) => self.say(format!("{} {what}", red("✗"))),
+                None if running => self.calls.push(Call {
+                    step: call.step,
+                    index: call.index.unwrap_or(1),
+                    what,
+                }),
+                None => self.say(dim(&format!("– {what} not run"))),
+            }
+        }
+        self.tell(&String::from_utf16_lossy(&units[told..]));
+        if let Some(error) = &turn.error {
+            self.say(format!("{} {}", red("✗"), plain(error)));
+        }
+        if let Some(limit) = &turn.limit {
+            self.hear(
+                ServerMessage::LimitReached {
+                    turn: turn.turn,
+                    step: limit.step,
+                    index: limit.index,
+                    used: limit.used,
+                    more: limit.more,
+                },
+                now,
+            );
+        }
+    }
+
+    fn tell(&mut self, text: &str) {
+        let pieces = self.reply.push(text);
+        self.print(pieces);
+        self.end_reply();
+    }
+
     // ---- what is typed -----------------------------------------------------
 
     pub fn typed(&mut self, event: Event, now: Instant) -> Option<Action> {
@@ -440,6 +716,19 @@ impl App {
     ) -> Option<Action> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.list.is_some() {
+            return self.choose(key, now);
+        }
+        if let Some((ask, _)) = &self.asking
+            && (key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('c')))
+        {
+            if ask.is_a_look() {
+                self.asking = None;
+                return Some(Action::Forget);
+            }
+            self.note = Some("it is under way, and does not stop half done");
+            return None;
+        }
         match key.code {
             KeyCode::Esc => return self.stop(),
             KeyCode::Char('c') if ctrl => {
@@ -534,11 +823,87 @@ impl App {
             self.note = Some("a turn is running: Esc stops it");
             return None;
         }
+        if self.asking.is_some() {
+            return None;
+        }
+        if let Some((word, rest)) = command(self.editor.text()) {
+            let (word, rest) = (word.to_string(), rest.to_string());
+            return self.command(&word, rest, now);
+        }
         let text = self.editor.take();
         self.print_prompt(&text);
         self.running = Some(now);
         self.sent = Some(text.clone());
         Some(Action::Send(ClientMessage::Prompt { text }))
+    }
+
+    fn command(&mut self, word: &str, rest: String, now: Instant) -> Option<Action> {
+        let current = self.session.clone();
+        let ask = match word {
+            "/new" => Ask::Start(self.chosen.clone()),
+            "/resume" => Ask::Sessions { current },
+            "/model" => Ask::Models { current },
+            "/quit" => return Some(Action::Leave),
+            "/help" => {
+                self.editor.take();
+                self.say("");
+                for (word, what) in COMMANDS {
+                    self.say(format!("  {word:<8} {}", dim(what)));
+                }
+                self.say(dim(
+                    "  Esc stops a turn · Ctrl-J is a new line · ↑ the prompts before",
+                ));
+                return None;
+            }
+            _ => {
+                self.note = Some("no such command: /help lists them, a space before it sends it");
+                return None;
+            }
+        };
+        self.editor.take();
+        self.narrowed = rest;
+        self.want(ask, now)
+    }
+
+    fn want(&mut self, ask: Ask, now: Instant) -> Option<Action> {
+        self.asking = Some((ask.clone(), now));
+        Some(Action::Ask(ask))
+    }
+
+    /// A key while there is a list.
+    fn choose(&mut self, key: KeyEvent, now: Instant) -> Option<Action> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let list = self.list.as_mut()?;
+        match key.code {
+            KeyCode::Esc => self.list = None,
+            KeyCode::Char('c') if ctrl => self.list = None,
+            KeyCode::Up => list.up(),
+            KeyCode::Down => list.down(),
+            KeyCode::Char('p') if ctrl => list.up(),
+            KeyCode::Char('n') if ctrl => list.down(),
+            KeyCode::Backspace => list.erase(),
+            KeyCode::Char(c) if ctrl == alt => list.typed(c),
+            KeyCode::Enter => {
+                let pick = list.marked()?;
+                self.list = None;
+                let ask = match pick {
+                    Pick::Session { id, live } => Ask::Resume {
+                        id,
+                        live,
+                        to: self.chosen.clone(),
+                    },
+                    Pick::Model(to) if self.used => Ask::Move {
+                        id: self.session.clone(),
+                        to,
+                    },
+                    Pick::Model(to) => Ask::Start(to),
+                };
+                return self.want(ask, now);
+            }
+            _ => {}
+        }
+        None
     }
 
     fn answer(&mut self, key: char) -> Option<Action> {
@@ -614,6 +979,12 @@ impl App {
                 rows.push(dim(&cut(&format!("· {}", call.what), cols)));
             }
         }
+        if let Some(list) = &self.list {
+            let mut live = list.live(cols, lines);
+            live.cursor.0 += rows.len();
+            rows.append(&mut live.rows);
+            return Live { rows, ..live };
+        }
         rows.push(String::new());
 
         if let Some(asked) = &self.asked {
@@ -642,13 +1013,48 @@ impl App {
             let mark = if n == 0 { "> " } else { "  " };
             rows.push(format!("{mark}{}", plain(text)));
         }
-        let status = match (self.note, self.running) {
-            (Some(note), _) => note.to_string(),
-            (None, Some(since)) => format!("{doing} {}s · Esc stops", (now - since).as_secs()),
-            (None, None) => format!("{} · {} · Ctrl-D leaves", self.model, self.folder),
+        let seconds = |since: Instant| (now - since).as_secs();
+        let status = match (self.note, self.running, &self.asking) {
+            (Some(note), ..) => note.to_string(),
+            (None, Some(since), _) => format!("{doing} {}s · Esc stops", seconds(since)),
+            (None, None, Some((ask, since))) => format!("{} {}s", ask.doing(), seconds(*since)),
+            (None, None, None) => {
+                let window = self.window.map(taken).unwrap_or_default();
+                format!(
+                    "{} · {}{window} · /help · Ctrl-D leaves",
+                    self.model, self.folder
+                )
+            }
         };
         rows.push(dim(&cut(&status, cols)));
         Live { rows, cursor }
+    }
+}
+
+/// A command and what follows it. A path is not one, nor is anything of more
+/// than a line: `/usr/bin/python3 is missing` is a prompt.
+fn command(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_end();
+    let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
+    let name = word.strip_prefix('/')?;
+    let is_one =
+        !text.contains('\n') && !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase());
+    is_one.then_some((word, rest.trim()))
+}
+
+/// How much of the window the last turn sent.
+fn taken((sent, window): Window) -> String {
+    let short = |tokens: u32| match tokens {
+        0..1000 => tokens.to_string(),
+        1000..10_000 => format!("{:.1}k", f64::from(tokens) / 1000.0),
+        _ => format!("{}k", tokens / 1000),
+    };
+    match window {
+        Some(window) => {
+            let percent = u64::from(sent) * 100 / u64::from(window);
+            format!(" · {percent}% of {}", short(window))
+        }
+        None => format!(" · {} tokens", short(sent)),
     }
 }
 
@@ -898,7 +1304,7 @@ mod tests {
     #[test]
     fn a_key_typed_as_the_question_appears_does_not_answer_it() {
         let start = Instant::now();
-        let mut app = App::new("here".into());
+        let mut app = App::new("here".into(), Destination::default());
         key(&mut app, 'e', start);
         held(&mut app, start);
         let at = |ms| start + Duration::from_millis(ms);
@@ -934,7 +1340,7 @@ mod tests {
             ('x', (false, true, false)),
         ] {
             let start = Instant::now();
-            let mut app = App::new("here".into());
+            let mut app = App::new("here".into(), Destination::default());
             held(&mut app, start);
             match key(&mut app, c, start + SETTLE) {
                 Some(Action::Send(ClientMessage::AnswerCall {
@@ -951,7 +1357,7 @@ mod tests {
     #[test]
     fn a_held_call_shows_all_of_what_it_would_do() {
         let now = Instant::now();
-        let mut app = App::new("here".into());
+        let mut app = App::new("here".into(), Destination::default());
         held(&mut app, now);
         assert!(done(&mut app).contains("python3 -c 'a b'"));
         hear(
@@ -981,7 +1387,7 @@ mod tests {
     #[test]
     fn an_answer_given_in_the_page_takes_the_question_away() {
         let now = Instant::now();
-        let mut app = App::new("here".into());
+        let mut app = App::new("here".into(), Destination::default());
         held(&mut app, now);
         hear(
             &mut app,
@@ -997,7 +1403,7 @@ mod tests {
     #[test]
     fn a_prompt_refused_goes_back_to_where_it_was_typed() {
         let now = Instant::now();
-        let mut app = App::new("here".into());
+        let mut app = App::new("here".into(), Destination::default());
         app.editor.insert("do it");
         let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
@@ -1016,7 +1422,7 @@ mod tests {
     #[test]
     fn a_turn_is_its_prose_its_calls_and_how_it_ended() {
         let now = Instant::now();
-        let mut app = App::new("here".into());
+        let mut app = App::new("here".into(), Destination::default());
         for message in [
             json!({"type": "turn_started", "turn": 1, "prompt": "look"}),
             json!({"type": "token", "turn": 1, "text": "Looking.\n```tool\n{\"name\":\"list_dir\","}),
@@ -1036,5 +1442,193 @@ mod tests {
             said.contains("list_dir  . not run") && said.contains("stopped"),
             "{said}"
         );
+    }
+
+    fn enter(app: &mut App, text: &str, now: Instant) -> Option<Action> {
+        app.editor.set(text);
+        app.typed(
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            now,
+        )
+    }
+
+    fn hello(app: &mut App, session: &str, model: &str, now: Instant) {
+        hear(
+            app,
+            json!({"type": "hello", "protocol": 1, "backend": "mock", "model": model,
+                   "turn": null, "session": session}),
+            now,
+        );
+    }
+
+    #[test]
+    fn a_path_is_a_prompt_and_not_a_command() {
+        assert_eq!(command("/model qwen 4"), Some(("/model", "qwen 4")));
+        for text in [
+            "/usr/bin/python3 is missing",
+            "/new\nand more",
+            "/",
+            " /new",
+            "new",
+        ] {
+            assert_eq!(command(text), None, "{text}");
+        }
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        assert!(enter(&mut app, "/nwe", now).is_none());
+        assert_eq!(app.editor.text(), "/nwe", "and what was typed stays");
+    }
+
+    #[test]
+    fn a_model_is_picked_from_a_list_and_moves_a_session_that_was_used() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        let to = |model: &str| Destination {
+            provider: Some("here".into()),
+            model: Some(model.into()),
+        };
+        let choices = || {
+            ["small", "large"]
+                .map(|model| Choice {
+                    label: model.into(),
+                    note: "here".into(),
+                    pick: Pick::Model(to(model)),
+                })
+                .to_vec()
+        };
+        let pick = |app: &mut App| {
+            match enter(app, "/model lar", now) {
+                Some(Action::Ask(Ask::Models { current })) => assert_eq!(current, "s1"),
+                other => panic!("{other:?}"),
+            }
+            app.offer(choices(), Vec::new());
+            let rows = app.live(80, 24, now).rows.join("\n");
+            assert!(rows.contains("large") && !rows.contains("small"), "{rows}");
+            match app.typed(
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                now,
+            ) {
+                Some(Action::Ask(ask)) => ask,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Nothing was asked yet, so there is no history to take along.
+        assert_eq!(pick(&mut app), Ask::Start(to("large")));
+        app.failed("no such model");
+
+        hear(
+            &mut app,
+            json!({"type": "turn_started", "turn": 1, "prompt": "hi"}),
+            now,
+        );
+        hear(
+            &mut app,
+            json!({"type": "ended", "turn": 1, "reason": "stop", "usage": null}),
+            now,
+        );
+        let id = "s1".to_string();
+        assert_eq!(
+            pick(&mut app),
+            Ask::Move {
+                id,
+                to: to("large")
+            }
+        );
+        done(&mut app);
+        hello(&mut app, "s1", "large", now);
+        app.moved();
+        assert_eq!(
+            done(&mut app)
+                .matches("from here on, large at here")
+                .count(),
+            1
+        );
+        // And a new one goes where the last one was sent.
+        match enter(&mut app, "/new", now) {
+            Some(Action::Ask(Ask::Start(there))) => assert_eq!(there, to("large")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_answer_nobody_waits_for_does_nothing() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        enter(&mut app, "/resume", now);
+        let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.typed(esc.clone(), now), Some(Action::Forget)));
+        app.offer(Vec::new(), Vec::new());
+        assert_eq!(done(&mut app), "");
+        // What changes something is waited for.
+        enter(&mut app, "/new", now);
+        assert!(app.typed(esc, now).is_none());
+        assert!(app.is_busy());
+    }
+
+    #[test]
+    fn a_session_picked_up_shows_what_was_said_and_asks_what_was_asked() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        let mut view = SessionView::new("s2", "mock", "small");
+        for (at, message) in [
+            json!({"type": "turn_started", "turn": 1, "prompt": "añade 日本"}),
+            json!({"type": "token", "turn": 1, "text": "Sí, 日本.\n"}),
+            json!({"type": "tool_call", "turn": 1, "step": 1, "name": "list_dir", "arguments": {}}),
+            json!({"type": "tool_result", "turn": 1, "step": 1, "name": "list_dir",
+                   "verdict": {"allowed": true, "rule": "r", "enforced_by": {"by": "process"}},
+                   "error": null, "output": "", "truncated": false, "duration_ms": 3}),
+            json!({"type": "token", "turn": 1, "text": "Ahora escribo."}),
+            json!({"type": "tool_call", "turn": 1, "step": 2, "name": "write_file",
+                   "arguments": {"path": "a.py", "content": "x"}}),
+            json!({"type": "call_held", "turn": 1, "step": 2, "name": "write_file",
+                   "arguments": {"path": "a.py", "content": "x"}, "refused": "not granted"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            view.apply_protocol(at as u64, &serde_json::from_value(message).unwrap());
+        }
+        let hello = serde_json::from_value(
+            json!({"type": "hello", "protocol": 1, "backend": "mock", "model": "small",
+                   "turn": 1, "session": "s2"}),
+        )
+        .unwrap();
+        app.joined(hello, Some(&view), now);
+        let said = done(&mut app);
+        let mut from = 0;
+        for line in [
+            "> añade 日本",
+            "Sí, 日本.",
+            "list_dir",
+            "Ahora escribo.",
+            "write_file  a.py",
+        ] {
+            let at = said[from..].find(line);
+            from += at.unwrap_or_else(|| panic!("no {line} after {from}: {said}"));
+        }
+        assert!(matches!(
+            key(&mut app, 'y', now + SETTLE),
+            Some(Action::Send(ClientMessage::AnswerCall { step: 2, .. }))
+        ));
+    }
+
+    #[test]
+    fn the_window_is_read_once_a_turn_and_said() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        assert_eq!(app.unmeasured(), None);
+        hear(
+            &mut app,
+            json!({"type": "ended", "turn": 1, "reason": "stop", "usage": null}),
+            now,
+        );
+        assert_eq!(app.unmeasured().as_deref(), Some("s1"));
+        assert_eq!(app.unmeasured(), None);
+        app.measured(Some((8_192, Some(32_768))));
+        let rows = app.live(100, 24, now).rows.join("\n");
+        assert!(rows.contains("25% of 32k"), "{rows}");
+        assert_eq!(taken((950, None)), " · 950 tokens");
     }
 }

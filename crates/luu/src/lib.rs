@@ -206,6 +206,16 @@ enum Command {
         #[arg(long, value_name = "URL")]
         url: Option<String>,
 
+        /// The file with that server's bearer token, where it asks for one.
+        /// Only read with `--url`: a token goes to a server somebody named.
+        #[arg(long, value_name = "PATH", env = "LUU_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<std::path::PathBuf>,
+
+        /// The folder to work in on that server, under the one it was started
+        /// in. The current folder when it is not given.
+        #[arg(long, value_name = "PATH", requires = "url")]
+        folder: Option<String>,
+
         /// A destination named in `config.toml`, as `[provider.<name>]`. The
         /// default one when it is not given.
         #[arg(long, short, value_name = "NAME")]
@@ -3319,12 +3329,16 @@ pub async fn run() -> Result<()> {
     // the paths this side has.
     if let Command::Code {
         url,
+        auth_token_file,
+        folder,
         provider,
         model,
     } = command
     {
         return code::run(code::Options {
             url,
+            auth_token_file,
+            folder,
             provider,
             model,
         })

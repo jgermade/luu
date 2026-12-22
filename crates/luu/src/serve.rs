@@ -1517,13 +1517,17 @@ impl App {
     }
 
     /// Adds `live` to the map under `id`, and leaves the current one current.
+    /// Sockets are told as [`App::make_current`] tells them: one already under
+    /// `id` was rebuilt, and whoever is on it moves to what replaced it.
     fn make_live(&self, id: &str, live: Arc<LiveSession>) {
         live.touch();
+        let owner = live.owner.clone();
         self.lives
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .map
             .insert(id.to_string(), live);
+        self.current_changed.send_replace((owner, id.to_string()));
     }
 
     /// Makes `live` the current session, adding it to the map under `id` when
@@ -6050,7 +6054,7 @@ const NAMING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Whether a session is still called by what it was born as: `live` in
 /// memory, its id once stored. A title anything else gave it is a name.
-fn unnamed(title: &str, id: &str) -> bool {
+pub(crate) fn unnamed(title: &str, id: &str) -> bool {
     title == LIVE_SESSION || title == id || title.starts_with("session-")
 }
 
@@ -8974,7 +8978,7 @@ fn sends_anywhere(state: &AppRouterState) -> bool {
     state.providers_editable || who().is_some()
 }
 
-fn host_is_loopback(host: &str) -> bool {
+pub(crate) fn host_is_loopback(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(""),
         None => host.rsplit_once(':').map_or(host, |(name, _)| name),
@@ -11372,7 +11376,26 @@ async fn put_authority(
     Json(authority_view(&state).await).into_response()
 }
 
-async fn list_sessions(State(state): State<AppRouterState>) -> Response {
+///
+/// `?folder=` keeps those that worked in one folder, named as a new session
+/// names it: what `luu code` resumes from. There the current one goes by its
+/// own id, since whoever asks is not on it, and one with no name yet goes by
+/// the first thing asked in it.
+async fn list_sessions(
+    State(state): State<AppRouterState>,
+    Query(asked): Query<InFolder>,
+) -> Response {
+    let folder = match &asked.folder {
+        None => None,
+        Some(folder) => match folder_under_root(&state.app, Some(folder)) {
+            Ok(Some(folder)) => Some(folder),
+            Ok(None) => {
+                let root = state.app.root_of(&owner_key());
+                Some(root.canonicalize().unwrap_or(root))
+            }
+            Err(refused) => return refused.into_response(),
+        },
+    };
     let current = state.app.current();
     // A live session's last turn, from the fold in memory: the store saves a
     // moment after a turn ends, and a list asked for in that moment would
@@ -11448,8 +11471,50 @@ async fn list_sessions(State(state): State<AppRouterState>) -> Response {
         sessions.push(row);
         live_ids.push(id);
     }
-    sessions.extend(stored.into_iter().filter(|row| !live_ids.contains(&row.id)));
-    Json(sessions).into_response()
+    let Some(folder) = folder else {
+        sessions.extend(stored.into_iter().filter(|row| !live_ids.contains(&row.id)));
+        return Json(sessions).into_response();
+    };
+    sessions[0].id = current_id;
+    let mut here = Vec::new();
+    let name = |row: &mut agent_core::api::SessionSummary, asked: Option<&String>| {
+        if unnamed(&row.title, &row.id)
+            && let Some(asked) = asked.and_then(|asked| asked.lines().next())
+        {
+            row.title = asked.chars().take(200).collect();
+        }
+    };
+    for mut row in sessions {
+        if let Some(live) = state.app.live(&row.id)
+            && live.agency().await.sandbox.base() == folder
+        {
+            let view = live.view.lock().await;
+            name(&mut row, view.turns.first().map(|turn| &turn.prompt));
+            here.push(row);
+        }
+    }
+    let worked_in = match &state.app.store {
+        Some(store) => store.lock().await.folders().unwrap_or_else(|error| {
+            eprintln!("warning: could not read the sessions' folders: {error:#}");
+            Default::default()
+        }),
+        None => Default::default(),
+    };
+    for mut row in stored {
+        if let Some((worked_in, asked)) = worked_in.get(&row.id)
+            && !live_ids.contains(&row.id)
+            && std::path::Path::new(worked_in) == folder
+        {
+            name(&mut row, Some(asked));
+            here.push(row);
+        }
+    }
+    Json(here).into_response()
+}
+
+#[derive(serde::Deserialize)]
+struct InFolder {
+    folder: Option<String>,
 }
 
 /// What a new session may choose: where it sends, which model there, and what
@@ -13160,7 +13225,10 @@ async fn resume_session(
     let moving = match app.live(id) {
         Some(live) if names_another_destination(&asked, &live).await => Some(live),
         Some(live) => {
-            app.make_current(id, live.clone());
+            match asked.beside {
+                true => live.touch(),
+                false => app.make_current(id, live.clone()),
+            }
             let mut summary = live.view.lock().await.summary();
             summary.id = id.to_string();
             return Json(summary).into_response();
@@ -13586,7 +13654,10 @@ async fn resume_session(
         session: Some(id.to_string()),
     };
     app.publish(&live, Event::Protocol(hello)).await;
-    app.make_current(id, live.clone());
+    match asked.beside {
+        true => app.make_live(id, live.clone()),
+        false => app.make_current(id, live.clone()),
+    }
     // The one it replaced is out of the map now: an engine only it sent to
     // is nobody's, and is stopped as a session put to sleep would stop it.
     if moving.is_some() {

@@ -35,11 +35,20 @@ fn code(dir: &Path, args: &[&str]) -> Pty {
 
 /// A `luu serve` on a free port, over the whole of `dir`.
 async fn serve(dir: &Path, replies: &[String]) -> (tokio::process::Child, String) {
+    serve_with(dir, replies, &["--backend", "mock"]).await
+}
+
+async fn serve_with(
+    dir: &Path,
+    replies: &[String],
+    args: &[&str],
+) -> (tokio::process::Child, String) {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_luu"));
     command
         .current_dir(dir)
         .env("LUU_HOME", dir.join("home"))
-        .args(["serve", "--bind", "127.0.0.1:0", "--backend", "mock"])
+        .args(["serve", "--bind", "127.0.0.1:0"])
+        .args(args)
         .args(["--mock-delay-ms", "0"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -211,4 +220,108 @@ async fn a_server_that_does_not_hold_this_folder_is_not_used() {
     let mut seen = Seen::default();
     until(&mut pty, &mut seen, "is not in it").await;
     gone(&mut pty).await;
+}
+
+/// Typed and sent, and the reply waited for.
+async fn say(pty: &mut Pty, seen: &mut Seen, text: &str, reply: &str) {
+    pty.write(format!("{text}\r").into_bytes());
+    until(pty, seen, reply).await;
+    until(pty, seen, "/help").await;
+}
+
+#[tokio::test]
+async fn a_session_is_left_for_a_new_one_and_picked_up_again() {
+    let dir = scratch("sessions");
+    let replies = ["First answer.", "Second answer.", "Third answer."].map(String::from);
+    let (_server, url) = serve(&dir, &replies).await;
+    let page = current(&url).await;
+    let mut pty = code(&dir, &["--url", &url]);
+    let mut seen = Seen::default();
+    until(&mut pty, &mut seen, "/help").await;
+    say(&mut pty, &mut seen, "/resume", "no other session").await;
+    say(&mut pty, &mut seen, "the first question", "First answer.").await;
+    // How much of the window it took.
+    until(&mut pty, &mut seen, "tokens · /help").await;
+
+    say(&mut pty, &mut seen, "/new", "New session").await;
+    say(&mut pty, &mut seen, "another matter", "Second answer.").await;
+
+    pty.write(b"/resume first\r".to_vec());
+    until(&mut pty, &mut seen, "1 turn").await;
+    pty.write(b"\r".to_vec());
+    // What was said in it, and it goes on.
+    until(&mut pty, &mut seen, "> the first question").await;
+    until(&mut pty, &mut seen, "First answer.").await;
+    until(&mut pty, &mut seen, "/help").await;
+    say(&mut pty, &mut seen, "and then", "Third answer.").await;
+    assert_eq!(current(&url).await, page, "the page was moved");
+
+    // Another folder's are not offered here.
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let mut other = code(&dir, &["--url", &url, "--folder", "elsewhere"]);
+    let mut there = Seen::default();
+    until(&mut other, &mut there, "/help").await;
+    say(&mut other, &mut there, "/resume", "no other session").await;
+    for mut one in [pty, other] {
+        one.write(vec![4]);
+        gone(&mut one).await;
+    }
+}
+
+#[tokio::test]
+async fn a_model_is_changed_and_the_conversation_goes_on() {
+    let dir = scratch("models");
+    std::fs::write(
+        dir.join("home/config.toml"),
+        "default = \"one\"\n[provider.one]\nbackend = \"mock\"\nmodel = \"model-one\"\n\
+         [provider.two]\nbackend = \"mock\"\nmodel = \"model-two\"\n",
+    )
+    .unwrap();
+    let (_server, url) = serve_with(&dir, &[], &[]).await;
+    let mut pty = code(&dir, &["--url", &url]);
+    let mut seen = Seen::default();
+    until(&mut pty, &mut seen, "/help").await;
+    say(&mut pty, &mut seen, "a question", "mock backend").await;
+    pty.write(b"/model two\r".to_vec());
+    until(&mut pty, &mut seen, "1 of ").await;
+    pty.write(b"\r".to_vec());
+    until(&mut pty, &mut seen, "from here on, mock at two").await;
+    say(&mut pty, &mut seen, "again", "tokens read").await;
+    pty.write(vec![4]);
+    gone(&mut pty).await;
+}
+
+#[tokio::test]
+async fn a_server_with_a_token_is_given_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("token");
+    let file = dir.join("token");
+    let wrong = dir.join("wrong");
+    for (path, token) in [(&file, "the-right-one"), (&wrong, "not-that-one")] {
+        std::fs::write(path, token).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (file, wrong) = (file.to_str().unwrap(), wrong.to_str().unwrap());
+    let args = ["--backend", "mock", "--auth-token-file", file];
+    let (_server, url) = serve_with(&dir, &["Hello.".into()], &args).await;
+    for (args, said) in [
+        (vec!["--url", &url], "--auth-token-file names the file"),
+        (
+            vec!["--url", &url, "--auth-token-file", wrong],
+            "does not take that token",
+        ),
+    ] {
+        let mut pty = code(&dir, &args);
+        let mut seen = Seen::default();
+        until(&mut pty, &mut seen, said).await;
+        gone(&mut pty).await;
+    }
+    let mut pty = code(&dir, &["--url", &url, "--auth-token-file", file]);
+    let mut seen = Seen::default();
+    until(&mut pty, &mut seen, "/help").await;
+    say(&mut pty, &mut seen, "hi", "Hello.").await;
+    pty.write(vec![4]);
+    gone(&mut pty).await;
+    assert!(!seen.text.contains("the-right-one"), "{}", seen.text);
 }
