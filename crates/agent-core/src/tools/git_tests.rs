@@ -207,6 +207,37 @@ async fn a_commit_holds_the_files_named_and_nothing_else() {
     );
 }
 
+/// Same size, same second as the index: only the index's own time says that the
+/// file has to be read. Under load it was missed, and the commit was empty.
+#[tokio::test]
+async fn a_change_in_the_same_second_as_the_index_is_seen() {
+    let fixture = Fixture::new("racy");
+    let repo = fixture.repo().await;
+    let into_the_second = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_millis() as u64
+    };
+    let next_second = || {
+        std::thread::sleep(std::time::Duration::from_millis(1_005 - into_the_second()));
+    };
+    next_second();
+    fixture.write("a.txt", "two\n");
+    fixture.git(&["add", "a.txt"]);
+    fixture.write("a.txt", "six\n");
+    next_second();
+    done(&repo.run(&commit(&["a.txt"]), &fixture.person()).await);
+    assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "six");
+
+    fixture.write("b.txt", "one\n");
+    fixture.git(&["add", "b.txt"]);
+    fixture.write("b.txt", "two\n");
+    next_second();
+    done(&repo.run(&commit(&["b.txt"]), &fixture.person()).await);
+    assert_eq!(fixture.git(&["show", "HEAD:b.txt"]), "two");
+}
+
 #[tokio::test]
 async fn the_first_commit_of_a_repository_is_made_too() {
     let fixture = Fixture::new("unborn");

@@ -875,6 +875,11 @@ impl Repo {
             ("shallow", "shallow"),
             ("info/exclude", "info/exclude"),
         ] {
+            // Its time too, and read before it: git takes a file for unchanged
+            // when it is as old as the index says and older than the index, so
+            // a copy dated now would hide a change made in the same second.
+            let dated = std::fs::symlink_metadata(self.git_dir().join(from))
+                .and_then(|about| about.modified());
             if let Ok(Entry::File { bytes, .. }) =
                 read_beneath(&self.base, &format!(".git/{from}"), MOST_BYTES)
             {
@@ -882,7 +887,14 @@ impl Repo {
                 if let Some(parent) = to.parent() {
                     std::fs::create_dir_all(parent).map_err(io)?;
                 }
-                std::fs::write(to, bytes).map_err(io)?;
+                std::fs::write(&to, bytes).map_err(io)?;
+                if let Ok(dated) = dated {
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&to)
+                        .and_then(|file| file.set_modified(dated))
+                        .map_err(io)?;
+                }
             }
         }
         Ok(own)
@@ -1143,12 +1155,11 @@ impl Own {
             )
             .await?;
         let words: Vec<&str> = said.split('\0').collect();
-        for word in words.chunks_exact(3) {
-            if !matches!(word[2], "unspecified" | "unset") {
+        for [path, _, filter] in words.as_chunks::<3>().0 {
+            if !matches!(*filter, "unspecified" | "unset") {
                 return Err(Not::Failed(format!(
-                    "{} goes through the filter `{}` (Git LFS is one), which is not run here: \
+                    "{path} goes through the filter `{filter}` (Git LFS is one), which is not run here: \
                      commit it by hand",
-                    word[0], word[2]
                 )));
             }
         }
