@@ -29,6 +29,7 @@ use agent_core::worker::{Runtime, Worker, WorkerConfig, WorkerError, WorkerSpec,
 use crate::provider::BackendKind;
 use crate::session::{
     Agency, DEFAULT_RESERVE, Event, PrefixTracker, Recorder, SYSTEM, counter_for, now_ms, rendered,
+    system_from,
 };
 use anyhow::{Context, Result};
 
@@ -727,6 +728,13 @@ enum Command {
         /// `RECORD/2026-11-09.fold-behind.completed.md`.
         #[arg(long)]
         fold_behind: bool,
+
+        /// Send this file's text in place of luu's own one-line system text;
+        /// the tool definitions still follow it. For comparing one sentence
+        /// with none: the text goes into the recording's header. The
+        /// candidates are in `scripts/tasks/system/`.
+        #[arg(long, value_name = "PATH")]
+        system_file: Option<std::path::PathBuf>,
 
         /// Pin the sampler's temperature, so two runs meant to be compared
         /// differ only by what they're testing. Unset leaves it to the
@@ -3663,6 +3671,7 @@ pub async fn run() -> Result<()> {
         prune_behind,
         prune_results,
         fold_behind,
+        system_file,
         temperature,
         seed,
         map_tokens,
@@ -3678,6 +3687,8 @@ pub async fn run() -> Result<()> {
         unreachable!("serve and tools are handled above");
     };
 
+    // First, so a wrong path costs nothing: no engine started, no model loaded.
+    let system = system_file.as_deref().map(system_from).transpose()?;
     let agency = sandbox_args.resolve().await?;
 
     // One prompt, or a file of them: a script is what makes a multi-turn run
@@ -3755,6 +3766,7 @@ pub async fn run() -> Result<()> {
                 // `RECORD/2026-09-22.an-authority-a-model-is-told.completed.md`.
                 &crate::provider::AuthorityNotes::default(),
                 resolved.tool_calls,
+                system.as_deref(),
                 started_at,
             )
             .await?,
@@ -3787,7 +3799,10 @@ pub async fn run() -> Result<()> {
     }
     let tool_calls = resolved.tool_calls;
     let mut context = agency
-        .with_tools(AgentContext::new(SYSTEM), tool_calls)
+        .with_tools(
+            AgentContext::new(system.as_deref().unwrap_or(SYSTEM)),
+            tool_calls,
+        )
         .with_map(map.render());
     // Built once, before the first turn — a constraint compiled per call
     // would cost the compile every turn for a value that is the same every

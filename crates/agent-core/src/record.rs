@@ -244,7 +244,12 @@ use crate::trace::TraceMessage;
 /// **29: a step's `grant` may be `project`** — allowed always in this
 /// project (`protocol::VERSION` 14). See
 /// `RECORD/2026-11-09.always-in-this-project.completed.md`.
-pub const FORMAT: u32 = 29;
+///
+/// **30 carries `system`**, the text `luu chat --system-file` sent in place of
+/// luu's own first line: whole, because a file's name says nothing once the
+/// file is edited. Absent means luu's own, in this format and every one before
+/// it. See `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
+pub const FORMAT: u32 = 30;
 
 /// The posture a session ran under, as a recording names it.
 ///
@@ -506,16 +511,22 @@ pub enum RecordLine {
         /// runs under, when this session's config set anything. `None` in a
         /// stream written before format 18, for the same reason the three
         /// rules above are: inventing the field on the reader's behalf would
-        /// put a claim in a record the record never made.
+        /// put a claim in a record the record never made. Boxed for
+        /// [`Posture::composed`]'s reason.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        authority_draft: Option<AuthorityNote>,
+        authority_draft: Option<Box<AuthorityNote>>,
         /// The same, for a plan. See `authority_draft`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        authority_plan: Option<AuthorityNote>,
+        authority_plan: Option<Box<AuthorityNote>>,
         /// `"native"` when the tools travelled in the request's `tools` field;
         /// absent for the fenced transport. See [`FORMAT`] 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_calls: Option<String>,
+        /// The system text the run was given in place of luu's own, whole and
+        /// without the tool definitions; absent for luu's own. See
+        /// [`FORMAT`] 30.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system: Option<String>,
         /// Unix milliseconds. Every later line is relative to this.
         started_at: u64,
     },
@@ -552,6 +563,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
+            system: None,
             started_at: 1_700_000_000_000,
         };
         let token = RecordLine::Protocol {
@@ -745,6 +757,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
+            system: None,
             started_at: 1_700_000_000_000,
         };
         let arms =

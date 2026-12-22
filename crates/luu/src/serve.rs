@@ -1215,6 +1215,7 @@ impl App {
                     Some(agency.posture(agency.composed().map(|composed| composed.name.clone()))),
                     &authority,
                     provider.tool_calls,
+                    None,
                     started_at,
                 )
                 .await?,

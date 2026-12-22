@@ -19,7 +19,7 @@ import { $reactive, C79 } from "@web/vendor/jq79.js"
 // `agent_core::protocol::VERSION` and `agent_core::record::FORMAT`: they are
 // one number each, and this file is the other half of the pair.
 const PROTOCOL = 14
-const FORMAT = 29
+const FORMAT = 30
 
 export const state = $reactive({
   status: "connecting",   // connecting | ready | running | closed | replay

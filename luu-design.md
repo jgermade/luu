@@ -2578,6 +2578,11 @@ exactly that reason (`record::FORMAT` 11; the format is 14 since, and `luu count
 up): `repeat`, `prune` and `results`, beside `eviction` and
 with the same `None` semantics — a stream written before format 11 does not say, and every one of
 those ran under the defaults without recording that it did.
+`--system-file PATH` sends a file's text in place of luu's one-line system text, for a run that
+compares one sentence with none; the header carries that text whole (`system`, `record::FORMAT` 30)
+and its absence means luu's own. The candidates are in `scripts/tasks/system/`, none of them
+measured yet. See
+[`RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`](RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md).
 `scripts/tasks/steady-state.txt` is twenty turns of uniform size, long enough to show what a
 policy does *after* the first eviction, which is where they stop agreeing. Note that the **mock backend
 cannot validate a context strategy** — it does not read the context, so every strategy "wins"

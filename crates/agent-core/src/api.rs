@@ -1651,8 +1651,8 @@ impl SessionView {
                     view.results = *results;
                     view.fold = *fold;
                     // And the two notes, one field along.
-                    view.authority_draft = authority_draft.clone();
-                    view.authority_plan = authority_plan.clone();
+                    view.authority_draft = authority_draft.as_deref().cloned();
+                    view.authority_plan = authority_plan.as_deref().cloned();
                     view.tool_calls = tool_calls.clone();
                 }
                 RecordLine::Protocol { at_ms, message } => view.apply_protocol(*at_ms, message),
@@ -1694,6 +1694,7 @@ mod tests {
                 authority_draft: None,
                 authority_plan: None,
                 tool_calls: None,
+                system: None,
                 started_at: 1_700_000_000_000,
             },
             RecordLine::Protocol {
@@ -2259,6 +2260,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
+            system: None,
             started_at: 1_700_000_000_000,
         }
     }
