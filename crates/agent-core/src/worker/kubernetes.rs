@@ -170,6 +170,17 @@ impl Kube {
             work["subPath"] = json!(sub.display().to_string());
         }
         let mut mounts = vec![work, json!({ "name": "tmp", "mountPath": "/tmp" })];
+        // See `WorkerSpec::guarded`. Under the base, so under the claim.
+        if let Some(guarded) = pod.guarded
+            && let Ok(sub) = guarded.strip_prefix(&self.claim_root)
+        {
+            mounts.push(json!({
+                "name": "work",
+                "mountPath": guarded.display().to_string(),
+                "subPath": sub.display().to_string(),
+                "readOnly": true,
+            }));
+        }
         let mut volumes = vec![
             json!({ "name": "work", "persistentVolumeClaim": { "claimName": self.claim } }),
             json!({ "name": "tmp", "emptyDir": {} }),
@@ -288,6 +299,8 @@ pub struct Pod<'a> {
     pub home: Option<&'a Path>,
     pub user: Option<(u32, u32)>,
     pub network: bool,
+    /// A folder of the base that is read-only there.
+    pub guarded: Option<&'a Path>,
     /// What the container runs after it has waited: `luu worker …`.
     pub args: Vec<String>,
 }
@@ -364,6 +377,7 @@ mod tests {
             home: Some(Path::new("/state")),
             user: Some((10001, 10001)),
             network,
+            guarded: None,
             args: vec![
                 "luu".into(),
                 "worker".into(),
@@ -411,6 +425,24 @@ mod tests {
             .pod(&pod(Path::new("/elsewhere"), false))
             .unwrap_err();
         assert!(error.contains("not under /work"), "{error}");
+    }
+
+    #[test]
+    fn a_guarded_folder_is_read_only_in_the_pod() {
+        let base = Path::new("/work/u/p");
+        let made = chart()
+            .pod(&Pod {
+                guarded: Some(Path::new("/work/u/p/.git")),
+                ..pod(base, false)
+            })
+            .unwrap();
+        let mounts = made["spec"]["containers"][0]["volumeMounts"].to_string();
+        assert!(
+            mounts.contains(
+                r#"{"mountPath":"/work/u/p/.git","name":"work","readOnly":true,"subPath":"u/p/.git"}"#
+            ),
+            "{mounts}"
+        );
     }
 
     #[test]

@@ -362,6 +362,11 @@ pub struct Zones {
     pub allow: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
+    /// A shell list's only: the session has the `git` tool, which commits,
+    /// fetches and pushes from the person's machine. Absent is no. See
+    /// `RECORD/2026-12-22.git-from-the-host.WIP.md`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git: bool,
 }
 
 /// A files list: trees with their access, relative to the working directory.

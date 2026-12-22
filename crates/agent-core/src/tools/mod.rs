@@ -20,10 +20,12 @@ use crate::sandbox::{Access, Sandbox, Verdict};
 
 pub mod command;
 pub mod fs;
+pub mod git;
 pub mod install;
 
 pub use command::RunCommand;
 pub use fs::{EditFile, ListDir, ReadFile, WriteFile};
+pub use git::Git;
 pub use install::Install;
 
 /// Tool output is capped rather than pruned. Pruning old results out of the
@@ -365,6 +367,13 @@ impl Tools {
             Box::new(RunCommand),
             Box::new(Install),
         ])
+    }
+
+    /// This set and one more tool, in its place by name.
+    pub fn with(mut self, tool: Box<dyn Tool>) -> Self {
+        self.tools.push(tool);
+        self.tools.sort_by_key(|tool| tool.name());
+        self
     }
 
     pub fn is_empty(&self) -> bool {

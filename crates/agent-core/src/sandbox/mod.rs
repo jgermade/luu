@@ -653,6 +653,25 @@ impl Sandbox {
         let root = matched
             .filter(|root| root.access >= needed)
             .map(|root| root.path.clone());
+        // **No tool writes inside `.git`**, whatever grants the folder: a hook
+        // or an `sshCommand` there is a program the person's own git runs the
+        // next time they use it. A command is not held to this — Landlock only
+        // adds — but where `.git` is mounted read-only. See
+        // `RECORD/2026-12-22.git-from-the-host.WIP.md`.
+        if needed == Access::ReadWrite
+            && resolved
+                .components()
+                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            return PathCheck {
+                verdict: Verdict::deny(format!(
+                    "{} is inside `.git`, which no file tool writes",
+                    resolved.display()
+                )),
+                path: resolved,
+                root: None,
+            };
+        }
         let verdict = match matched {
             Some(root) if root.access >= needed => {
                 Verdict::allow(root.to_string(), Applied::Process)
@@ -1110,6 +1129,29 @@ mod tests {
                 serde_json::from_str::<Authority>(&text).unwrap(),
                 authority,
                 "{text}"
+            );
+        }
+    }
+
+    /// A hook is a program the person's own git runs.
+    #[test]
+    fn no_file_tool_writes_inside_a_repository() {
+        let fixture = Fixture::new("dot-git");
+        std::fs::create_dir_all(fixture.proj().join(".git/hooks")).unwrap();
+        let sandbox = fixture.sandbox(&read_write_here());
+        for path in [".git/hooks/pre-commit", "src/../.git/config", ".GIT/config"] {
+            let write = sandbox.check_path(Path::new(path), Access::ReadWrite);
+            assert!(!write.verdict.allowed, "{path}");
+            assert!(write.root.is_none(), "{path}");
+        }
+        for (path, needed) in [
+            (".git/config", Access::Read),
+            (".gitignore", Access::ReadWrite),
+            (".github/x.yml", Access::ReadWrite),
+        ] {
+            assert!(
+                sandbox.check_path(Path::new(path), needed).verdict.allowed,
+                "{path}"
             );
         }
     }

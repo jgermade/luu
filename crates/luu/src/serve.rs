@@ -5796,6 +5796,16 @@ async fn start_turn(app: Arc<App>, live: Arc<LiveSession>, prompt: String) {
             )
             .with_project(project_grants(agency.sandbox.base()).await),
         ),
+        // In a job too, what no plan can say: a fetch and a push.
+        Authority::Plan(_) if !app.approvers.required && agency.tools.get("git").is_some() => Some(
+            crate::grants::DraftCeiling::new(
+                &agency.answered(),
+                agency.composed(),
+                live.grants.clone(),
+                Authority::Person(None),
+            )
+            .in_a_job(),
+        ),
         _ => None,
     };
 

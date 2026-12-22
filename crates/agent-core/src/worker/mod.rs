@@ -313,6 +313,9 @@ pub struct Worker {
     /// Emptied whenever the container changes — a worker started again is a
     /// container started again, from its image. See `crate::tools::install`.
     installed: std::sync::Mutex<Vec<String>>,
+    /// The project's repository, where the session has the `git` tool: written
+    /// and published from this side, where the credentials are.
+    git: Option<Arc<crate::tools::git::Repo>>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -364,7 +367,13 @@ impl Worker {
             pipe: Mutex::new(Some(pipe)),
             container,
             installed: Default::default(),
+            git: None,
         })
+    }
+
+    pub fn with_git(mut self, git: Option<Arc<crate::tools::git::Repo>>) -> Self {
+        self.git = git;
+        self
     }
 
     /// Spawns one worker and completes its handshake. The whole of what
@@ -669,6 +678,19 @@ impl Executor for Worker {
                 }
                 return self.install(&packages).await;
             }
+            // `git` writes and publishes from here, and reads there: as the
+            // command it is. See `crate::tools::git`.
+            let reading;
+            let (call, sandbox) = match (&self.git, call.name.as_str()) {
+                (Some(git), "git") => {
+                    match crate::tools::git::Repo::reading(call, sandbox) {
+                        Some(read) => reading = read,
+                        None => return git.run(&call.arguments, sandbox).await,
+                    }
+                    (&reading.0, &reading.1)
+                }
+                _ => (call, sandbox),
+            };
             let request = Request::Call {
                 call: call.clone(),
                 sandbox: WireSandbox::of(sandbox, &self.image_paths),

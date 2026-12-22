@@ -38,8 +38,9 @@ enum Question {
         turn: TurnId,
         step: u32,
         index: Option<u32>,
-        /// What a yes for the session covers: the program, or the path.
-        covers: String,
+        /// What a yes for the session covers: the program, or the path. `None`
+        /// for a call that is asked every time.
+        covers: Option<String>,
         unheld: Option<String>,
     },
     Plan(Box<Plan>),
@@ -658,13 +659,16 @@ fn keys_of(question: &Question) -> (Option<String>, String, Vec<String>) {
         Question::Call { covers, unheld, .. } => (
             unheld.as_ref().map(|gap| format!("If you allow it: {gap}")),
             "Allow it?".to_string(),
-            vec![
-                "[y] once".to_string(),
-                format!("[s] {covers}, this session"),
-                format!("[p] {covers}, this project"),
-                "[n] no".to_string(),
-                "[x] never this session".to_string(),
-            ],
+            match covers {
+                Some(covers) => vec![
+                    "[y] once".to_string(),
+                    format!("[s] {covers}, this session"),
+                    format!("[p] {covers}, this project"),
+                    "[n] no".to_string(),
+                    "[x] never this session".to_string(),
+                ],
+                None => keys(&["[y] yes", "[n] no"]),
+            },
         ),
         Question::Plan(_) => (
             None,
@@ -743,6 +747,16 @@ fn describe(name: &str, arguments: &Value) -> String {
         }),
         "list_dir" => Some(text_of(arguments, "path").unwrap_or(".").to_string()),
         "write_file" | "edit_file" => text_of(arguments, "path").map(str::to_string),
+        "git" => text_of(arguments, "action").map(|action| {
+            let paths = words(arguments, "paths").unwrap_or_default();
+            [Some(action), text_of(arguments, "name")]
+                .into_iter()
+                .flatten()
+                .map(str::to_string)
+                .chain(paths)
+                .collect::<Vec<_>>()
+                .join(" ")
+        }),
         _ => None,
     };
     one_line(&format!(
@@ -752,9 +766,12 @@ fn describe(name: &str, arguments: &Value) -> String {
 }
 
 /// What a yes for the session or the project covers, as the server keeps it: a
-/// program by its name, a write by its path.
-fn covers(name: &str, arguments: &Value) -> String {
+/// program by its name, a write by its path, a commit by the repository. `None`
+/// for a fetch and a push, which are asked every time.
+fn covers(name: &str, arguments: &Value) -> Option<String> {
     let covered = match name {
+        "git" if matches!(text_of(arguments, "action"), Some("fetch" | "push")) => return None,
+        "git" => Some(".git"),
         "run_command" => arguments
             .get("argv")
             .and_then(|argv| argv.get(0))
@@ -762,7 +779,7 @@ fn covers(name: &str, arguments: &Value) -> String {
         "install" => None,
         _ => text_of(arguments, "path"),
     };
-    one_line(covered.unwrap_or(name))
+    Some(one_line(covered.unwrap_or(name)))
 }
 
 /// What a held call would write, which is what a person is asked about.
@@ -775,6 +792,7 @@ fn details(name: &str, arguments: &Value) -> Vec<String> {
     };
     match name {
         "write_file" => add("+", "content", green),
+        "git" => add("│", "message", green),
         "edit_file" => {
             add("-", "old_string", red);
             add("+", "new_string", green);

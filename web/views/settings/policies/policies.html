@@ -13,11 +13,12 @@
   // dialog that starts a session, and a session copies the lists it starts
   // with: a rename or a delete here reaches the next session, never one that
   // is running or in the history.
-  const [{ loadPolicies, savePolicies, loadProjectGrants, removeProjectGrant }, { ui }, TextInput, Select, Button, SaveButton] = await C79.importAll([
+  const [{ loadPolicies, savePolicies, loadProjectGrants, removeProjectGrant }, { ui }, TextInput, Select, Checkbox, Button, SaveButton] = await C79.importAll([
     "@web/lib/policies.js",
     "@web/lib/ui.js",
     "@web/theme/default/components/text-input.html",
     "@web/theme/default/components/select.html",
+    "@web/theme/default/components/checkbox.html",
     "@web/theme/default/components/button.html",
     "@web/components/save-button.html",
   ])
@@ -122,6 +123,13 @@
     const same = e => (typeof e === "string" ? e : e.path) === text
     if (!entriesOf(kind, name, zone).some(same)) setZone(kind, name, zone, [...entriesOf(kind, name, zone), entry])
     typing = { ...typing, [key]: "" }
+  }
+  // `git = true` in a shell list, and no key where it is not.
+  const setGit = (name, on) => {
+    const list = { ...draft.shell[name] }
+    if (on) list.git = true
+    else delete list.git
+    draft = { ...draft, shell: { ...draft.shell, [name]: list } }
   }
   const drop = (kind, name, zone, index) =>
     setZone(kind, name, zone, entriesOf(kind, name, zone).filter((_, i) => i !== index))
@@ -283,6 +291,11 @@
             <span :if="!editable &amp;&amp; !entriesOf(kind.key, name, zone.key).length" class="dim">—</span>
           </span>
         </div>
+        <div :if="kind.key === 'shell'" class="git">
+          <Checkbox :model="!!draft.shell[name].git" label="git from this machine" :disabled="!editable"
+                    @change="setGit(name, $event.detail)" />
+          <span class="dim small">Commits are asked as a write is; each fetch and push is asked, and uses your git credentials, which the container never sees. There, <code>.git</code> is read-only to commands.</span>
+        </div>
       </article>
     </div>
   </section>
@@ -345,6 +358,7 @@
   .name { font-size: 12px; font-weight: 600; }
   .rename { display: flex; flex-direction: column; gap: .15rem; }
   .zone { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: .5rem; align-items: start; }
+  .git { display: grid; gap: .15rem; margin-top: .35rem; }
   .zone-name { font-size: 12px; font-weight: 600; padding-top: .25rem; cursor: help; }
   .zone-name.allow { color: var(--luu-ok); }
   .zone-name.deny { color: var(--luu-bad); }

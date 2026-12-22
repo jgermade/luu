@@ -421,6 +421,11 @@ fn network_allow(granted: &SandboxPolicy) -> Vec<String> {
 }
 
 fn check_zones(at: &str, list: &Zones, hosts: bool) -> Result<(), String> {
+    if hosts && list.git {
+        return Err(format!(
+            "{at} has `git`, which a [shell.*] list says and a network list does not"
+        ));
+    }
     let zones = [("allow", &list.allow), ("deny", &list.deny)];
     for (zone, entries) in zones {
         for entry in entries {
@@ -486,6 +491,7 @@ fn hashed(name: &str, list: &Zones) -> Hashed {
         &Zones {
             allow: canonical(&list.allow),
             deny: canonical(&list.deny),
+            git: list.git,
         },
     )
 }
@@ -562,6 +568,25 @@ mod tests {
             image: Some("luu-worker:dev".into()),
             image_paths: vec![PathRule::new("/usr/local/cargo", Access::Execute)],
         }
+    }
+
+    /// `git` is a shell list's: it changes the list's hash, is copied into the
+    /// session, and is refused in a network list.
+    #[test]
+    fn a_shell_list_gives_git_and_a_network_list_does_not() {
+        let compose = |text: &str| {
+            policies(text)
+                .compose(&docker(), Some("s"), None, None)
+                .unwrap()
+        };
+        let with = compose("[shell.s]\ngit = true");
+        let without = compose("[shell.s]");
+        assert!(with.shell().git && !without.shell().git);
+        let (with, without) = (with.lists(&with.policy), without.lists(&without.policy));
+        assert_ne!(with.shell.sha256, without.shell.sha256);
+        assert!(Policies::recompose(&docker(), &with).unwrap().shell().git);
+        let refused = policies("[network.n]\ngit = true").check().unwrap_err();
+        assert!(refused.contains("a [shell.*] list says"), "{refused}");
     }
 
     /// What the lists' `allow` becomes is exactly what a policy file's

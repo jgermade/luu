@@ -32,15 +32,18 @@
     ? args.argv.join(" ")
     : typeof args.path === "string"
       ? args.path
-      : Object.values(args).find(v => typeof v === "string") || ""
+      : part?.name === "git"
+        ? [args.action, args.name, ...(Array.isArray(args.paths) ? args.paths : [])].filter(Boolean).join(" ")
+        : Object.values(args).find(v => typeof v === "string") || ""
   // And, for a read that may not have been the whole file, which lines.
   $: lines = readLines(part)
   // A call the floor refused and a person is being asked about. The question
   // is drawn open and not behind the caret: the turn is waiting on it.
   $: held = call?.held || null
   // What it would write, which is the thing being allowed: the whole content
-  // for `write_file`, the two sides for `edit_file`.
-  $: writes = typeof args.content === "string" ? args.content : null
+  // for `write_file`, the two sides for `edit_file`, a commit's message.
+  $: writes = typeof args.content === "string" ? args.content
+    : asksGit && typeof args.message === "string" ? args.message : null
   $: replaces = typeof args.old_string === "string"
     ? { old: args.old_string, new: typeof args.new_string === "string" ? args.new_string : "" }
     : null
@@ -72,6 +75,11 @@
   // A command asked about is a program the shell list leaves to a person; a
   // yes runs it with what the session may write and reach.
   $: asksCommand = part?.name === "run_command"
+  // A commit is the repository's write; a fetch and a push go out with this
+  // machine's credentials and are asked every time, so there is no answer for
+  // the session or the project to offer.
+  $: asksGit = part?.name === "git"
+  $: asksEachTime = asksGit && (args.action === "fetch" || args.action === "push")
   $: status = part?.pending
     ? { word: "writing the call…", kind: "busy" }
     : held
@@ -118,7 +126,9 @@
   </button>
 
   <div :if="held" class="question">
-    <p :if="!asksCommand" class="why">The draft may not write this. Allow it?
+    <p :if="asksGit" class="why">{{ asksEachTime ? `Let git ${args.action}?` : `Let git ${args.action} here?` }}
+      <span class="dim">— {{ held.refused }}</span></p>
+    <p :if="!asksCommand &amp;&amp; !asksGit" class="why">The draft may not write this. Allow it?
       <span class="dim">— {{ held.refused }}</span></p>
     <p :if="asksCommand" class="why">The draft may not run <code>{{ args.argv?.[0] }}</code>
       — the shell list leaves it to you. Allow it?
@@ -136,9 +146,9 @@
     <div class="answers">
       <button type="button" class="primary" :disabled="answered" @click="answer(true)">Allow</button>
       <button type="button" :disabled="answered" @click="answer(false)">Deny</button>
-      <button type="button" class="always" :disabled="answered" title="Every session in this folder, until it is taken back in Settings → Policies"
+      <button :if="!asksEachTime" type="button" class="always" :disabled="answered" title="Every session in this folder, until it is taken back in Settings → Policies"
               @click="always()">Always in this project</button>
-      <span class="session"><Checkbox :model="session" label="Apply to session" :disabled="answered" /></span>
+      <span :if="!asksEachTime" class="session"><Checkbox :model="session" label="Apply to session" :disabled="answered" /></span>
     </div>
   </div>
 

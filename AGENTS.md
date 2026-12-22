@@ -284,6 +284,7 @@ echo '{"type":"approve_plan","job":2,"files":["Cargo.toml"]}' \
 #   [shell.rust]
 #   allow = ["cargo", "rustc", "git", "rg", "ls"]
 #   deny  = ["curl"]
+#   git   = true     # the `git` tool: commits, fetches and pushes from here
 #   [network.registries]
 #   allow = ["crates.io"]
 #   [files.project]

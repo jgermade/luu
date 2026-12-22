@@ -902,6 +902,18 @@ verdict reads `Applied::Kernel`. Where the syscall is missing — pre-5.6, a sec
 profile that blocks it, macOS — the old two-step is what happens and the verdict
 says so.
 
+**`git` runs on the host, and the container never has the credentials.** Offered
+where the session's shell list says `git = true`. Its reads are commands like any
+other; a commit, a branch, a fetch and a push are done on this side. What a
+container left in `.git` must not become a program run here, so anything that
+reads the work tree or uses a credential runs in a repository of luu's own that
+borrows the project's objects and not its configuration, the project's `.git` is
+touched only for refs and the index with hooks off, and the files of a commit are
+read following no symlink. A fetch and a push are asked every time, in a job too,
+naming the address and the commits. In a container `.git` is then mounted
+read-only, and no file tool writes inside a `.git` in any session. See
+[`RECORD/2026-12-22.git-from-the-host.WIP.md`](RECORD/2026-12-22.git-from-the-host.WIP.md).
+
 ## Container mode
 
 Level 3. **The development posture is built**: `luu-worker` in a long-lived

@@ -2230,6 +2230,21 @@ impl SandboxArgs {
         };
 
         let sandbox = Sandbox::new(&policy, &base)?;
+        // The project's repository, where the shell list gives the session the
+        // `git` tool. Read before anything of the session runs.
+        let git = match environment.is_some_and(|environment| environment.shell().git)
+            && !self.no_tools
+        {
+            true => {
+                let scratch = crate::config::dir()
+                    .context("the `git` tool needs luu's state directory: set LUU_HOME")?
+                    .join("git");
+                Some(std::sync::Arc::new(
+                    agent_core::tools::git::Repo::at(sandbox.base(), &scratch).await,
+                ))
+            }
+            false => None,
+        };
         let worker = match worker_config.runtime.is_worker() {
             false => None,
             true => {
@@ -2250,6 +2265,7 @@ impl SandboxArgs {
                     // own may take before the worker is treated as stuck. See
                     // `RECORD/2026-09-05.a-clock-at-the-seam.completed.md`.
                     .with_timeout_ms(worker_config.timeout_ms)
+                    .with_guarded(git.as_ref().and_then(|git| git.guarded()))
                     // A pod's claim, owner and labels, from the `LUU_KUBE_*`
                     // the chart writes. See
                     // `RECORD/2026-11-03.a-pod-per-session.WIP.md`.
@@ -2268,12 +2284,15 @@ impl SandboxArgs {
                     eprintln!("warning: {}: {gap}", worker_config.runtime);
                 }
                 let worker = start_worker(&spec, sandbox.commands()).await?;
-                Some(std::sync::Arc::new(worker))
+                Some(std::sync::Arc::new(worker.with_git(git.clone())))
             }
         };
 
         Ok(Agency::new(
-            std::sync::Arc::new(self.tools()),
+            std::sync::Arc::new(match git {
+                Some(git) => self.tools().with(Box::new(agent_core::tools::Git(git))),
+                None => self.tools(),
+            }),
             std::sync::Arc::new(sandbox),
             agent_core::agent::Limits::default()
                 .with_max_steps(self.max_tool_steps.unwrap_or(DEFAULT_MAX_STEPS))
