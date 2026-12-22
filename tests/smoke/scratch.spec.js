@@ -91,6 +91,8 @@ test("a yes keeps the draft's scratch, and a refusal after it is nobody's no", a
   await page.goto(BASE)
   const folder = page.locator("dialog.modal").first()
   await folder.locator('button:has-text("Use this folder")').click()
+  // Closing, it moves the focus, and text typed in that instant goes nowhere.
+  await expect(folder).toBeHidden()
   const say = async text => {
     await page.locator(".composer input").fill(text)
     await page.locator('.composer button[type="submit"]').click()
