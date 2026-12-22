@@ -53,6 +53,16 @@ the server's own policy file goes too — and built:
 What it leaves is in rows 50, 51 and 76. Without a machine there is now row
 29, row 50's CLI half, and row 51's *Add to the policy*.
 
+**Since, on `claude/nifty-ritchie-dt1yfh` (2026-12-22): row 51 is built and
+struck**
+([`add-to-the-policy`](../../RECORD/2026-12-22.add-to-the-policy.completed.md)),
+and row 80 is new. **Next, in a new session from `main` and on machine 3: row
+80**, from *Picking up* in
+[`a-program-through-the-page`](../../RECORD/2026-12-22.a-program-through-the-page.WIP.md).
+It leaves a model server on that box, which is what rows 79, 38 and 36 wait
+for, though not the same server: those name their own model and window. Without
+a machine there is row 29, row 50's CLI half, and row 78's catalogue.
+
 ## The calibration finding: the order said A, and the work went to I
 
 The last revision put Section A first: *why the first trial lost*, rows 36–41,
