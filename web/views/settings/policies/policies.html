@@ -192,6 +192,7 @@
 
   // ---- saving ----------------------------------------------------------------
   const save = async () => {
+    const sent = JSON.stringify(draft)
     const result = await savePolicies(draft)
     if (!result.ok) {
       error = result.error
@@ -199,7 +200,9 @@
     }
     error = ""
     view = result.view
-    draft = copy(view)
+    // What was typed while it was being written is not in the answer: it stays
+    // in the draft, still to be saved.
+    if (JSON.stringify(draft) === sent) draft = copy(view)
     filled = null
     return true
   }
