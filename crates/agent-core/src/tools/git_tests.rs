@@ -434,10 +434,15 @@ async fn a_repository_that_points_elsewhere_is_not_used() {
 
     std::fs::remove_dir_all(fixture.base().join(".git")).unwrap();
     std::fs::write(fixture.base().join(".git"), "gitdir: ../remote.git\n").unwrap();
+    assert_eq!(guarded(&fixture.base()), Some(fixture.base().join(".git")));
     let repo = fixture.repo().await;
-    assert_eq!(repo.guarded(), None);
     let outcome = repo.run(&commit(&["a.txt"]), &fixture.person()).await;
     assert!(outcome.error.unwrap().contains("not a folder"));
+
+    std::fs::remove_file(fixture.base().join(".git")).unwrap();
+    assert_eq!(guarded(&fixture.base()), None);
+    std::os::unix::fs::symlink("../remote.git", fixture.base().join(".git")).unwrap();
+    assert_eq!(guarded(&fixture.base()), None);
 }
 
 /// The swap `git add` would fall for: a folder that is a link by the time its

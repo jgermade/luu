@@ -2265,7 +2265,8 @@ impl SandboxArgs {
                     // own may take before the worker is treated as stuck. See
                     // `RECORD/2026-09-05.a-clock-at-the-seam.completed.md`.
                     .with_timeout_ms(worker_config.timeout_ms)
-                    .with_guarded(git.as_ref().and_then(|git| git.guarded()))
+                    // Every contained session's, with the `git` tool or not.
+                    .with_guarded(agent_core::tools::git::guarded(sandbox.base()))
                     // A pod's claim, owner and labels, from the `LUU_KUBE_*`
                     // the chart writes. See
                     // `RECORD/2026-11-03.a-pod-per-session.WIP.md`.

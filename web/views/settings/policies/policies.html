@@ -294,7 +294,7 @@
         <div :if="kind.key === 'shell'" class="git">
           <Checkbox :model="!!draft.shell[name].git" label="git from this machine" :disabled="!editable"
                     @change="setGit(name, $event.detail)" />
-          <span class="dim small">Commits are asked as a write is; each fetch and push is asked, and uses your git credentials, which the container never sees. There, <code>.git</code> is read-only to commands.</span>
+          <span class="dim small">Commits are asked as a write is; each fetch and push is asked, and uses your git credentials, which the container never sees. In a container this is the only way to commit: <code>.git</code> is read-only there.</span>
         </div>
       </article>
     </div>

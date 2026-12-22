@@ -910,8 +910,8 @@ reads the work tree or uses a credential runs in a repository of luu's own that
 borrows the project's objects and not its configuration, the project's `.git` is
 touched only for refs and the index with hooks off, and the files of a commit are
 read following no symlink. A fetch and a push are asked every time, in a job too,
-naming the address and the commits. In a container `.git` is then mounted
-read-only, and no file tool writes inside a `.git` in any session. See
+naming the address and the commits. In every container, with the tool
+or without, `.git` is mounted read-only, and no file tool writes inside a `.git` in any session. See
 [`RECORD/2026-12-22.git-from-the-host.WIP.md`](RECORD/2026-12-22.git-from-the-host.WIP.md).
 
 ## Container mode

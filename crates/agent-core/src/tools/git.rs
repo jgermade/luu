@@ -166,6 +166,18 @@ struct Offer {
     commit: String,
 }
 
+/// What no command in a container may write: `base`'s `.git`, a folder or a
+/// worktree's file. A hook left there runs when the *person* next uses git, so
+/// this is every contained session's, with the `git` tool or without. `None`
+/// where there is none to mount, and for a symlink, which would be mounted
+/// somewhere else.
+pub fn guarded(base: &Path) -> Option<PathBuf> {
+    let git = base.join(".git");
+    std::fs::symlink_metadata(&git)
+        .is_ok_and(|about| !about.is_symlink())
+        .then_some(git)
+}
+
 /// The session's repository, as it was when the session began.
 pub struct Repo {
     base: PathBuf,
@@ -199,12 +211,6 @@ impl Repo {
             repo.remote = repo.find_remote().await;
         }
         repo
-    }
-
-    /// The folder commands must not write, where there is one: a repository of
-    /// this folder's own.
-    pub fn guarded(&self) -> Option<PathBuf> {
-        self.usable.is_ok().then(|| self.git_dir())
     }
 
     fn git_dir(&self) -> PathBuf {

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
  * repository in a temporary folder, reached by an `ssh` that is a script.
  *
  * `LUU_GIT_IMAGE=<image>` runs the session in docker, and then also checks
- * that a command there cannot write `.git`. CI does not. See
+ * that a command there cannot write `.git`, with the tool or without. CI does not. See
  * `RECORD/2026-12-22.git-from-the-host.WIP.md`.
  */
 
@@ -78,6 +78,7 @@ test.beforeAll(async () => {
     call("git", { action: "status" }), "Clean.",
     call("git", { action: "push" }), "Pushed.",
     call("run_command", { argv: ["sh", "-c", "echo planted > .git/hooks/post-commit"] }), "Tried.",
+    call("run_command", { argv: ["sh", "-c", "echo ok > b.txt; echo planted > .git/hooks/post-commit"] }), "Tried again.",
   ]
   server = spawn(
     binary(),
@@ -188,6 +189,23 @@ test("a session commits and pushes from this machine, and each push is asked", a
     await expect(page.locator(".transcript")).toContainText("Tried.")
     await tried.locator(".head").click()
     await expect(tried).toContainText("Read-only file system")
+    expect(existsSync(join(dir, "project/.git/hooks/post-commit"))).toBe(false)
+
+    // And in a session with no list at all, which has no `git` tool.
+    const bare = await fetch(`${BASE}/api/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runtime: "docker", image: IMAGE }),
+    })
+    expect(bare.ok, await bare.text()).toBe(true)
+    await page.goto(`${BASE}/index.html`)
+    await chooseFolder(page)
+    await say("plant it here")
+    await allow()
+    await expect(page.locator(".transcript")).toContainText("Tried again.")
+    await tried.locator(".head").click()
+    await expect(tried).toContainText("Read-only file system")
+    expect(readFileSync(join(dir, "project/b.txt"), "utf8")).toBe("ok\n")
     expect(existsSync(join(dir, "project/.git/hooks/post-commit"))).toBe(false)
   }
   expect(errors).toEqual([])

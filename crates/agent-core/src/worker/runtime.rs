@@ -329,7 +329,7 @@ pub struct WorkerSpec {
     /// [`super::kubernetes::Kube`].
     pub kube: Option<super::kubernetes::Kube>,
     /// A folder of the base mounted again, read-only, over itself: the
-    /// project's `.git`, where the session has the `git` tool to write it. The
+    /// project's `.git`. The
     /// one way to hold a command to it, since Landlock only adds. See
     /// `RECORD/2026-12-22.git-from-the-host.WIP.md`.
     pub guarded: Option<PathBuf>,
