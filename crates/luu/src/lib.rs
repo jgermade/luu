@@ -3068,7 +3068,7 @@ fn load_fragment(sandbox: &Sandbox, spec: &str) -> Result<Fragment> {
 /// and nothing downstream can take them apart, so the boundary has to be
 /// handed in rather than inferred. See
 /// `RECORD/2026-09-19.fragments-by-reference.completed.md` §Two things.
-fn grounded_spans(code: &[Fragment], by_hand: usize) -> Vec<protocol::Grounding> {
+pub(crate) fn grounded_spans(code: &[Fragment], by_hand: usize) -> Vec<protocol::Grounding> {
     code.iter()
         .enumerate()
         .map(|(at, fragment)| protocol::Grounding {

@@ -427,7 +427,7 @@ difference between them is what a person had to add — the cost of the gate. Ho
 to measure it is [`RECORD/2026-08-31.the-gate-probe.completed.md`](RECORD/2026-08-31.the-gate-probe.completed.md).
 
 **And the server says no out loud.** A `refused` message carries the request it
-answers, a reason (`busy`, `pending`, `task`, `not_granted`) and a sentence for
+answers, a reason (`busy`, `pending`, `job`, `not_granted`, `attached`…) and a sentence for
 a person. Before it, a client could not tell a refusal from a message that never
 arrived, and the debug UI had to guess by disabling its own composer — which is
 not a permission model and not an interface either.
@@ -1298,6 +1298,14 @@ folder, starting its session `beside` the current one so an open page does not m
 starts its own, a child on a free loopback port that ends when its stdin does. A second server beside
 a running one would load a local model twice. A bearer token (`--auth-token-file`) goes only to a
 server named with `--url`; one with users is not supported.
+
+A reply's Markdown is drawn line by line as it comes (`markdown.rs`), code coloured by the page's own
+highlighter. A held write is shown as a diff against the file (`diff.rs`) and only then asked about.
+`@path` or `@path:10-40` in a prompt attaches the file: it goes as `Prompt.files`, the server reads it
+under the turn's sandbox and says it back in `grounded` as `attached`; one that cannot be read refuses
+the prompt (`attached`). The files offered come from `GET /api/workspace/files`, git's ignored ones
+aside, and the prompts of earlier runs from `GET /api/prompts?folder=`, which reads them out of the
+stored sessions.
 
 It matches on every `ServerMessage` with no wildcard: a message nobody drew does not compile. A key
 answers a question only 400 ms after it appeared and after the last key, and what a model or a file

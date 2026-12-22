@@ -16,6 +16,8 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::Options;
+use super::diff::Now;
+use super::files::File;
 use super::pick::{Choice, Pick};
 use super::screen::plain;
 
@@ -248,6 +250,22 @@ impl Client {
     }
 
     async fn ask(&self, method: Method, url: reqwest::Url, body: Option<Value>) -> Result<Value> {
+        let (status, text) = self.answer(method, url, body).await?;
+        if !status.is_success() {
+            match text.trim() {
+                "" => bail!("the server answered {status}"),
+                said => bail!("{said}"),
+            }
+        }
+        serde_json::from_str(&text).with_context(|| format!("{} is not a luu", self.url))
+    }
+
+    async fn answer(
+        &self,
+        method: Method,
+        url: reqwest::Url,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, String)> {
         // Starting a container or a model's engine takes its time; reading
         // does not.
         let patience = match method {
@@ -284,13 +302,7 @@ impl Client {
             });
         }
         let text = answer.text().await.context("the server's answer")?;
-        if !status.is_success() {
-            match text.trim() {
-                "" => bail!("the server answered {status}"),
-                said => bail!("{said}"),
-            }
-        }
-        serde_json::from_str(&text).with_context(|| format!("{} is not a luu", self.url))
+        Ok((status, text))
     }
 
     async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value> {
@@ -463,6 +475,61 @@ impl Client {
             .map(|bucket| bucket.tokens)
             .sum();
         Some((sent, budget.limit.filter(|limit| *limit > 0)))
+    }
+
+    /// The files of the session's folder. None where they cannot be had: an
+    /// `@` is then a character like any other.
+    pub async fn files(&self, session: &str) -> Vec<File> {
+        let path = ["api", "workspace", "files"];
+        let answer = self.get(&path, &[("session", session)]).await;
+        answer
+            .ok()
+            .and_then(|files| serde_json::from_value(files).ok())
+            .unwrap_or_default()
+    }
+
+    /// A file of the session's folder, as it is now.
+    pub async fn file(&self, session: &str, path: &str) -> Now {
+        #[derive(serde::Deserialize)]
+        struct View {
+            truncated: bool,
+            lines: Vec<Vec<Chunk>>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Chunk {
+            text: String,
+        }
+        let query = [("session", session), ("path", path)];
+        let url = self.at(&["api", "workspace", "file"], &query);
+        let view = match self.answer(Method::GET, url, None).await {
+            // The path's own, and not the session's or a folder's.
+            Ok((StatusCode::NOT_FOUND, why))
+                if !why.contains("is a directory") && !why.contains("is not live") =>
+            {
+                return Now::Absent;
+            }
+            Ok((status, text)) if status.is_success() => serde_json::from_str::<View>(&text),
+            _ => return Now::Unknown,
+        };
+        let Some(view) = view.ok().filter(|view| !view.truncated) else {
+            return Now::Unknown;
+        };
+        let lines: Vec<String> = view
+            .lines
+            .into_iter()
+            .map(|line| line.into_iter().map(|chunk| chunk.text).collect())
+            .collect();
+        Now::Text(lines.join("\n"))
+    }
+
+    /// What was asked in this folder before, the oldest first.
+    pub async fn prompts(&self) -> Vec<String> {
+        let folder = [("folder", self.folder.as_str())];
+        let answer = self.get(&["api", "prompts"], &folder).await;
+        answer
+            .ok()
+            .and_then(|prompts| serde_json::from_value(prompts).ok())
+            .unwrap_or_default()
     }
 
     /// The protocol's socket on session `id`, greeted.

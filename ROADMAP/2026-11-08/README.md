@@ -190,7 +190,7 @@ leftover, and it says which row it comes from.
 
 | # | Item | Blocked on | Argued in |
 | --- | --- | --- | --- |
-| 81 | **`luu code`**: the conversation in a terminal, as a client of `luu serve` that starts one when there is none. ~~The conversation and its questions; `/new`, `/resume`, `/model`; a server with a token~~ *Built 2026-12-22*. Left: Markdown, diffs and `@file`; a server with users | nothing | [`luu-code`](../../RECORD/2026-12-22.luu-code.WIP.md) |
+| 81 | **`luu code`**: the conversation in a terminal, as a client of `luu serve` that starts one when there is none. ~~The conversation and its questions; `/new`, `/resume`, `/model`; a server with a token; Markdown, diffs, `@file` and the prompts before~~ *Built 2026-12-22*. Left: a server with users | nothing | [`luu-code`](../../RECORD/2026-12-22.luu-code.WIP.md) |
 
 ~~**Asked and not answered**: what the person saw of the phone's three slides,
 and whether held sideways~~. *Answered 2026-11-08*: always vertical. A phone

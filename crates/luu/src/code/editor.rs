@@ -38,6 +38,49 @@ impl Editor {
         text
     }
 
+    /// What was sent before this terminal was opened, the oldest first.
+    pub fn remember(&mut self, mut before: Vec<String>) {
+        // What is on screen from the history moves with it.
+        if let Some((n, _)) = &mut self.looking {
+            *n += before.len();
+        }
+        before.append(&mut self.sent);
+        self.sent = before;
+    }
+
+    pub fn sent(&self) -> &[String] {
+        &self.sent
+    }
+
+    /// The `@` being typed, and what follows it up to the cursor.
+    pub fn mention(&self) -> Option<(usize, &str)> {
+        let word = self.text[..self.at]
+            .rfind(char::is_whitespace)
+            .map_or(0, |at| {
+                at + self.text[at..].chars().next().map_or(1, char::len_utf8)
+            });
+        let typed = self.text[word..self.at].strip_prefix('@')?;
+        // In the middle of a word it is being moved over, not typed.
+        let ended = self.text[self.at..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace);
+        ended.then_some((word, typed))
+    }
+
+    /// The `@` being typed, turned into `path`.
+    pub fn complete(&mut self, path: &str) {
+        let Some((from, _)) = self.mention() else {
+            return;
+        };
+        let whole = match path.contains(char::is_whitespace) {
+            true => format!("@\"{path}\" "),
+            false => format!("@{path} "),
+        };
+        self.text.replace_range(from..self.at, &whole);
+        self.at = from + whole.len();
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.at = 0;

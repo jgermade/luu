@@ -6,13 +6,18 @@ use std::time::{Duration, Instant};
 
 use agent_core::api::{SessionView, TurnView};
 use agent_core::job::Plan;
-use agent_core::protocol::{ClientMessage, Extension, Refusal, ServerMessage, TurnId};
-use agent_core::tools::CommandResult;
+use agent_core::protocol::{
+    ClientMessage, Extension, Grounding, Origin, Refusal, ServerMessage, TurnId,
+};
+use agent_core::tools::{CommandResult, MAX_OUTPUT_BYTES};
 use agent_core::turn::EndReason;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::Value;
 
+use super::diff::{self, Now};
 use super::editor::Editor;
+use super::files::{self, File};
+use super::markdown::Markdown;
 use super::pick::{Choice, List, Pick};
 use super::reply::{Piece, Reply};
 use super::screen::{Live, bold, cut, dim, green, plain, red, width, wrap, yellow};
@@ -27,6 +32,10 @@ pub const SETTLE: Duration = Duration::from_millis(400);
 const SHOWN: usize = 200;
 /// Lines of a command's output shown under its result.
 const OUTPUT: usize = 6;
+/// Lines of a write nobody was asked about shown under its result.
+const WRITTEN: usize = 20;
+/// Files offered while one is being named.
+const OFFERED: usize = 6;
 /// Turns of a session picked up again that are printed.
 const RECALLED: usize = 10;
 
@@ -50,6 +59,25 @@ pub enum Action {
     Forget,
     Leave,
 }
+
+/// What the screen needs of the server and nobody waits for, answered with
+/// [`App::measured`], [`App::listed`] and [`App::compared`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Want {
+    /// How much of the window the last turn took.
+    Window { session: String },
+    /// The folder's files, because one is being named.
+    Files { session: String },
+    /// The file a held call would write.
+    File {
+        session: String,
+        path: String,
+        call: CallId,
+    },
+}
+
+/// The turn, the step and the call in it.
+pub type CallId = (TurnId, u32, Option<u32>);
 
 /// What is asked of the server beside the conversation. Answered with
 /// [`App::offer`], [`App::joined`], [`App::moved`] or [`App::failed`].
@@ -124,6 +152,29 @@ struct Call {
     step: u32,
     index: u32,
     what: String,
+    name: String,
+    arguments: Value,
+    /// Whether what it writes was shown, to ask about it.
+    shown: bool,
+}
+
+/// A held write, until the file it is about is read.
+#[derive(Debug)]
+struct Unread {
+    call: CallId,
+    name: String,
+    arguments: Value,
+    refused: String,
+    unheld: Option<String>,
+}
+
+/// The files of the folder, for the `@` of the prompt being typed.
+#[derive(Debug, Default)]
+enum Files {
+    #[default]
+    Unasked,
+    Asked,
+    Here(Vec<File>),
 }
 
 #[derive(Debug)]
@@ -131,6 +182,9 @@ pub struct App {
     /// Finished lines, to print once.
     done: Vec<String>,
     reply: Reply,
+    markdown: Markdown,
+    /// How wide the screen is, for a table.
+    cols: usize,
     pub editor: Editor,
     model: String,
     folder: String,
@@ -157,7 +211,15 @@ pub struct App {
     list: Option<List>,
     /// What the last turn sent, and the window.
     window: Option<Window>,
-    stale: bool,
+    wants: Vec<Want>,
+    unread: Option<Unread>,
+    files: Files,
+    /// Sent before they came, so it goes when they do.
+    eager: bool,
+    /// Which of the files offered is marked.
+    marked: usize,
+    /// An `@` whose files were waved away, by where it is.
+    unwanted: Option<usize>,
 }
 
 impl App {
@@ -165,6 +227,8 @@ impl App {
         Self {
             done: Vec::new(),
             reply: Reply::default(),
+            markdown: Markdown::default(),
+            cols: 80,
             editor: Editor::default(),
             model: String::new(),
             folder,
@@ -183,7 +247,12 @@ impl App {
             narrowed: String::new(),
             list: None,
             window: None,
-            stale: false,
+            wants: Vec::new(),
+            unread: None,
+            files: Files::default(),
+            eager: false,
+            marked: 0,
+            unwanted: None,
         }
     }
 
@@ -196,13 +265,60 @@ impl App {
         self.is_running() || self.asking.is_some()
     }
 
-    /// The session whose window is to be read again, once per turn.
-    pub fn unmeasured(&mut self) -> Option<String> {
-        std::mem::take(&mut self.stale).then(|| self.session.clone())
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub fn wide(&mut self, cols: usize) {
+        self.cols = cols;
+    }
+
+    /// What is wanted since the last time this was asked.
+    pub fn wants(&mut self) -> Vec<Want> {
+        std::mem::take(&mut self.wants)
+    }
+
+    fn measure(&mut self) {
+        let session = self.session.clone();
+        self.wants.push(Want::Window { session });
     }
 
     pub fn measured(&mut self, window: Option<Window>) {
         self.window = window;
+    }
+
+    /// The folder's files, and the prompt that was waiting for them.
+    pub fn listed(&mut self, files: Vec<File>, now: Instant) -> Option<Action> {
+        self.files = Files::Here(files);
+        std::mem::take(&mut self.eager)
+            .then(|| self.send(now))
+            .flatten()
+    }
+
+    /// The file of a held write, as it is now: what it would change is shown,
+    /// and only then is it asked about.
+    pub fn compared(&mut self, call: CallId, file: &Now, now: Instant) {
+        let Some(held) = self.unread.take_if(|held| held.call == call) else {
+            return;
+        };
+        self.done
+            .extend(details(&held.name, &held.arguments, file, SHOWN));
+        self.put(held, now);
+    }
+
+    fn put(&mut self, held: Unread, now: Instant) {
+        self.say(format!("  {}", dim(&one_line(&held.refused))));
+        let (turn, step, index) = held.call;
+        self.ask(
+            Question::Call {
+                turn,
+                step,
+                index,
+                covers: covers(&held.name, &held.arguments),
+                unheld: held.unheld.map(|gap| one_line(&gap)),
+            },
+            now,
+        );
     }
 
     pub fn say(&mut self, line: impl Into<String>) {
@@ -262,6 +378,9 @@ impl App {
                     step,
                     index: index.unwrap_or(1),
                     what: describe(&name, &arguments),
+                    name,
+                    arguments,
+                    shown: false,
                 });
             }
             ServerMessage::CallHeld {
@@ -276,18 +395,33 @@ impl App {
                 self.end_reply();
                 let what = describe(&name, &arguments);
                 self.say(format!("{} {}", yellow("?"), bold(&what)));
-                self.done.extend(details(&name, &arguments));
-                self.say(format!("  {}", dim(&one_line(&refused))));
-                self.ask(
-                    Question::Call {
-                        turn,
-                        step,
-                        index,
-                        covers: covers(&name, &arguments),
-                        unheld: unheld.map(|gap| one_line(&gap)),
-                    },
-                    now,
-                );
+                let at = (step, index.unwrap_or(1));
+                for call in &mut self.calls {
+                    call.shown |= (call.step, call.index) == at;
+                }
+                let held = Unread {
+                    call: (turn, step, index),
+                    name,
+                    arguments,
+                    refused,
+                    unheld,
+                };
+                let writes = matches!(held.name.as_str(), "write_file" | "edit_file");
+                match text_of(&held.arguments, "path").filter(|_| writes) {
+                    Some(path) => {
+                        self.wants.push(Want::File {
+                            session: self.session.clone(),
+                            path: path.to_string(),
+                            call: held.call,
+                        });
+                        self.unread = Some(held);
+                    }
+                    None => {
+                        let shown = details(&held.name, &held.arguments, &Now::Unknown, SHOWN);
+                        self.done.extend(shown);
+                        self.put(held, now);
+                    }
+                }
             }
             ServerMessage::ToolResult {
                 step,
@@ -303,15 +437,19 @@ impl App {
                 ..
             } => {
                 self.settled(|question| matches!(question, Question::Call { .. }));
+                self.unread = None;
                 let index = index.unwrap_or(1);
-                let what = match self
+                let made = match self
                     .calls
                     .iter()
                     .position(|call| (call.step, call.index) == (step, index))
                 {
-                    Some(at) => self.calls.remove(at).what,
-                    None => plain(&name),
+                    Some(at) => Some(self.calls.remove(at)),
+                    None => None,
                 };
+                let what = made
+                    .as_ref()
+                    .map_or_else(|| plain(&name), |made| made.what.clone());
                 let ok = verdict.allowed && error.is_none();
                 let mark = if ok { green("✓") } else { red("✗") };
                 self.say(format!("{mark} {what} {}", dim(&took(duration_ms))));
@@ -322,6 +460,12 @@ impl App {
                 }
                 if let Some(command) = &command {
                     self.done.extend(tail(command));
+                }
+                // One nobody was asked about: what it did, in short.
+                if let Some(made) = made.filter(|made| ok && !made.shown) {
+                    let file = &Now::Unknown;
+                    self.done
+                        .extend(details(&made.name, &made.arguments, file, WRITTEN));
                 }
                 if truncated {
                     let bytes = output.len();
@@ -406,7 +550,7 @@ impl App {
             }
             ServerMessage::Ended { reason, usage, .. } => {
                 self.end_turn();
-                self.stale = true;
+                self.measure();
                 let took = self.running.take().map(|since| now - since);
                 match reason {
                     EndReason::Stop | EndReason::Other => {}
@@ -444,6 +588,8 @@ impl App {
                     // the refusal is to somebody else's.
                     "prompt" => {
                         if let Some(sent) = self.sent.take() {
+                            // Looked at again: what it named may have moved.
+                            self.files = Files::default();
                             if self.editor.is_empty() {
                                 self.editor.set(&sent);
                             }
@@ -461,8 +607,9 @@ impl App {
                     _ => {}
                 }
             }
-            // The page draws these; a line for each would only be in the way.
-            ServerMessage::Grounded { .. } | ServerMessage::DraftOpened { .. } => {}
+            ServerMessage::Grounded { spans, .. } => self.with(&spans),
+            // The page draws it; a line for it would only be in the way.
+            ServerMessage::DraftOpened { .. } => {}
             // Not written since protocol 7.
             ServerMessage::JobProposed { .. } | ServerMessage::JobRejected { .. } => {}
         }
@@ -491,12 +638,16 @@ impl App {
     fn end_reply(&mut self) {
         let pieces = self.reply.finish();
         self.print(pieces);
+        self.done.extend(self.markdown.finish(self.cols));
     }
 
     fn end_turn(&mut self) {
         self.end_reply();
         self.asked = None;
+        self.unread = None;
         self.sent = None;
+        // The next prompt's are looked for again: a turn makes files.
+        self.files = Files::default();
         for call in std::mem::take(&mut self.calls) {
             self.say(format!(
                 "{} {}",
@@ -509,9 +660,31 @@ impl App {
     fn print(&mut self, pieces: Vec<Piece>) {
         for piece in pieces {
             match piece {
-                Piece::Line(line) => self.say(plain(&line)),
+                Piece::Line(line) => {
+                    let drawn = self.markdown.line(&plain(&line), self.cols);
+                    self.done.extend(drawn);
+                }
                 Piece::Thought(words) => self.say(dim(&format!("  thought, {words} words"))),
             }
+        }
+    }
+
+    /// The files that went with the prompt, as the server says them.
+    fn with(&mut self, spans: &[Grounding]) {
+        for span in spans.iter().filter(|span| span.origin == Origin::Attached) {
+            let whole = match &self.files {
+                Files::Here(files) => files.iter().find(|file| file.path == span.spec),
+                _ => None,
+            };
+            let cut = whole
+                .filter(|file| file.bytes > MAX_OUTPUT_BYTES as u64)
+                .map(|file| {
+                    let (most, all) = (MAX_OUTPUT_BYTES / 1024, file.bytes / 1024);
+                    let spec = plain(&span.spec);
+                    format!(", the first {most} KB of {all}: @{spec}:1-40 takes some lines")
+                })
+                .unwrap_or_default();
+            self.say(dim(&format!("  with {}{cut}", one_line(&span.spec))));
         }
     }
 
@@ -569,6 +742,9 @@ impl App {
             self.chosen = to;
         }
         self.reply = Reply::default();
+        self.markdown = Markdown::default();
+        self.unread = None;
+        self.files = Files::default();
         self.calls.clear();
         self.asked = None;
         self.plan = None;
@@ -577,8 +753,10 @@ impl App {
         self.window = None;
         self.session.clear();
         self.used = view.is_some_and(|view| !view.turns.is_empty());
-        self.stale = self.used;
         self.hear(hello, now);
+        if self.used {
+            self.measure();
+        }
         self.say("");
         match view {
             None => self.say(format!("New session · {}", self.model)),
@@ -602,6 +780,7 @@ impl App {
         let last = view.turns.len().saturating_sub(1);
         for (n, turn) in view.turns.iter().enumerate().skip(from) {
             self.print_prompt(&turn.prompt);
+            self.with(&turn.code);
             self.retell(turn, n == last && self.is_running(), now);
         }
         // A plan is on the table until its round has an answer.
@@ -659,6 +838,9 @@ impl App {
                     step: call.step,
                     index: call.index.unwrap_or(1),
                     what,
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    shown: call.held.is_some(),
                 }),
                 None => self.say(dim(&format!("– {what} not run"))),
             }
@@ -694,13 +876,17 @@ impl App {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let before = self.last_key.replace(now);
                 self.note = None;
+                self.eager = false;
                 let leaving = std::mem::take(&mut self.leaving);
-                self.key(key, before, leaving, now)
+                let action = self.key(key, before, leaving, now);
+                self.look_for_files();
+                action
             }
             // Never an answer: a paste is text, whatever it says.
             Event::Paste(text) if self.asked.is_none() => {
                 self.last_key = Some(now);
                 self.editor.insert(&text);
+                self.look_for_files();
                 None
             }
             _ => None,
@@ -727,6 +913,9 @@ impl App {
                 return Some(Action::Forget);
             }
             self.note = Some("it is under way, and does not stop half done");
+            return None;
+        }
+        if self.asked.is_none() && !ctrl && !alt && self.offered_key(key.code) {
             return None;
         }
         match key.code {
@@ -768,6 +957,7 @@ impl App {
                 self.editor.insert("\n");
             }
             KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Char('r') if ctrl => self.look_back(),
             KeyCode::Enter => return self.send(now),
             KeyCode::Char('a') if ctrl => self.editor.home(),
             KeyCode::Char('e') if ctrl => self.editor.end(),
@@ -801,6 +991,72 @@ impl App {
         None
     }
 
+    /// Asks for the folder's files, once a prompt, when it has an `@`.
+    fn look_for_files(&mut self) {
+        if matches!(self.files, Files::Unasked) && self.editor.text().contains('@') {
+            self.files = Files::Asked;
+            let session = self.session.clone();
+            self.wants.push(Want::Files { session });
+        }
+    }
+
+    /// The files the `@` being typed may be, unless they were waved away.
+    fn offered(&self) -> Vec<&File> {
+        match (&self.files, self.editor.mention()) {
+            (Files::Here(files), Some((at, typed))) if self.unwanted != Some(at) => {
+                files::matching(files, typed, OFFERED)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A key while files are offered: whether it was for them.
+    fn offered_key(&mut self, key: KeyCode) -> bool {
+        let offered = self.offered();
+        let last = offered.len().saturating_sub(1);
+        let marked = offered
+            .get(self.marked.min(last))
+            .map(|file| file.path.clone());
+        let Some(marked) = marked else {
+            self.marked = 0;
+            return false;
+        };
+        let typed = self.editor.mention();
+        let is_whole = typed.is_some_and(|(_, typed)| typed == marked);
+        let at = typed.map(|(at, _)| at);
+        match key {
+            KeyCode::Up => self.marked = self.marked.min(last).saturating_sub(1),
+            KeyCode::Down => self.marked = (self.marked + 1).min(last),
+            KeyCode::Esc => self.unwanted = at,
+            KeyCode::Tab => self.editor.complete(&marked),
+            KeyCode::Enter if !is_whole => self.editor.complete(&marked),
+            _ => {
+                self.marked = 0;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Ctrl-R: the prompts sent before, narrowed by typing.
+    fn look_back(&mut self) {
+        let choices: Vec<Choice> = self
+            .editor
+            .sent()
+            .iter()
+            .rev()
+            .map(|prompt| Choice {
+                label: one_line(prompt),
+                note: String::new(),
+                pick: Pick::Prompt(prompt.clone()),
+            })
+            .collect();
+        match choices.is_empty() {
+            true => self.note = Some("nothing was sent before in this folder"),
+            false => self.list = Some(List::new("Before", choices, String::new())),
+        }
+    }
+
     fn stop(&mut self) -> Option<Action> {
         // A plan holds its prompt with no turn to cancel: Esc is a no to it.
         if let Some(Asked {
@@ -830,11 +1086,22 @@ impl App {
             let (word, rest) = (word.to_string(), rest.to_string());
             return self.command(&word, rest, now);
         }
+        // What it names goes along, so the names have to be here.
+        self.look_for_files();
+        if matches!(self.files, Files::Asked) && self.editor.text().contains('@') {
+            self.eager = true;
+            return None;
+        }
+        let named = match &self.files {
+            Files::Here(files) => files::named(self.editor.text(), files),
+            _ => Vec::new(),
+        };
         let text = self.editor.take();
+        self.unwanted = None;
         self.print_prompt(&text);
         self.running = Some(now);
         self.sent = Some(text.clone());
-        Some(Action::Send(ClientMessage::Prompt { text }))
+        Some(Action::Send(ClientMessage::Prompt { text, files: named }))
     }
 
     fn command(&mut self, word: &str, rest: String, now: Instant) -> Option<Action> {
@@ -851,7 +1118,10 @@ impl App {
                     self.say(format!("  {word:<8} {}", dim(what)));
                 }
                 self.say(dim(
-                    "  Esc stops a turn · Ctrl-J is a new line · ↑ the prompts before",
+                    "  @file goes with the prompt, up to 8 KB of it; @file:10-40 some lines",
+                ));
+                self.say(dim(
+                    "  Esc stops a turn · Ctrl-J is a new line · ↑ and Ctrl-R the prompts before",
                 ));
                 return None;
             }
@@ -888,6 +1158,10 @@ impl App {
                 let pick = list.marked()?;
                 self.list = None;
                 let ask = match pick {
+                    Pick::Prompt(text) => {
+                        self.editor.set(&text);
+                        return None;
+                    }
                     Pick::Session { id, live } => Ask::Resume {
                         id,
                         live,
@@ -1013,9 +1287,21 @@ impl App {
             let mark = if n == 0 { "> " } else { "  " };
             rows.push(format!("{mark}{}", plain(text)));
         }
+        let offered = self.offered();
+        let last = offered.len().saturating_sub(1);
+        for (n, file) in offered.iter().enumerate() {
+            let path = cut(&plain(&file.path), cols - 2);
+            rows.push(match n == self.marked.min(last) {
+                true => format!("› {}", bold(&path)),
+                false => format!("  {}", dim(&path)),
+            });
+        }
         let seconds = |since: Instant| (now - since).as_secs();
         let status = match (self.note, self.running, &self.asking) {
             (Some(note), ..) => note.to_string(),
+            (None, None, None) if !offered.is_empty() => {
+                "↑ ↓ · Tab or Enter picks · Esc".to_string()
+            }
             (None, Some(since), _) => format!("{doing} {}s · Esc stops", seconds(since)),
             (None, None, Some((ask, since))) => format!("{} {}s", ask.doing(), seconds(*since)),
             (None, None, None) => {
@@ -1188,26 +1474,42 @@ fn covers(name: &str, arguments: &Value) -> Option<String> {
     Some(one_line(covered.unwrap_or(name)))
 }
 
-/// What a held call would write, which is what a person is asked about.
-fn details(name: &str, arguments: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut add = |mark: &str, key: &str, colour: fn(&str) -> String| {
-        for line in plain(text_of(arguments, key).unwrap_or_default()).lines() {
-            out.push(colour(&format!("  {mark} {line}")));
-        }
+/// What a call writes, which is what a person is asked about: the change where
+/// the file is known, and all it says where it is not.
+fn details(name: &str, arguments: &Value, file: &Now, most: usize) -> Vec<String> {
+    let text = |key: &str| text_of(arguments, key).unwrap_or_default();
+    let all = |mark: &str, text: &str| -> Vec<String> {
+        plain(text)
+            .lines()
+            .map(|line| green(&format!("  {mark} {line}")))
+            .collect()
     };
-    match name {
-        "write_file" => add("+", "content", green),
-        "git" => add("│", "message", green),
-        "edit_file" => {
-            add("-", "old_string", red);
-            add("+", "new_string", green);
+    let mut out = match (name, file) {
+        ("git", _) => all("│", text("message")),
+        ("write_file", Now::Text(was)) if was == text("content") => {
+            vec![dim("  the same as the file is now")]
         }
-        _ => {}
-    }
-    if out.len() > SHOWN {
-        let more = out.len() - SHOWN;
-        out.truncate(SHOWN);
+        ("write_file", Now::Text(was)) => diff::drawn(was, text("content"), true),
+        ("write_file", Now::Absent) => {
+            let mut out = vec![dim("  a new file")];
+            out.extend(all("+", text("content")));
+            out
+        }
+        ("write_file", Now::Unknown) => all("+", text("content")),
+        ("edit_file", file) => {
+            let (old, new) = (text("old_string"), text("new_string"));
+            match file {
+                Now::Text(was) if !old.is_empty() && was.matches(old).count() == 1 => {
+                    diff::drawn(was, &was.replacen(old, new, 1), true)
+                }
+                _ => diff::drawn(old, new, false),
+            }
+        }
+        _ => Vec::new(),
+    };
+    if out.len() > most {
+        let more = out.len() - most;
+        out.truncate(most);
         out.push(yellow(&format!("  … {more} more lines, not shown")));
     }
     out
@@ -1368,6 +1670,8 @@ mod tests {
                    "refused": "not granted"}),
             now,
         );
+        // A file that cannot be read: what the call says, all of it.
+        app.compared((1, 3, None), &Now::Unknown, now);
         let said = done(&mut app);
         for line in ["- x = 1", "+ x = 2", "+ \\u{1b}[2Jy = 3", "not granted"] {
             assert!(said.contains(line), "{line}: {said}");
@@ -1408,7 +1712,7 @@ mod tests {
         let enter = Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
             app.typed(enter, now),
-            Some(Action::Send(ClientMessage::Prompt { text })) if text == "do it"
+            Some(Action::Send(ClientMessage::Prompt { text, .. })) if text == "do it"
         ));
         hear(
             &mut app,
@@ -1595,6 +1899,7 @@ mod tests {
         )
         .unwrap();
         app.joined(hello, Some(&view), now);
+        app.compared((1, 2, None), &Now::Absent, now);
         let said = done(&mut app);
         let mut from = 0;
         for line in [
@@ -1613,19 +1918,186 @@ mod tests {
         ));
     }
 
+    fn press(
+        app: &mut App,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        now: Instant,
+    ) -> Option<Action> {
+        app.typed(Event::Key(KeyEvent::new(code, modifiers)), now)
+    }
+
+    fn write_held(app: &mut App, now: Instant) {
+        hear(
+            app,
+            json!({"type": "call_held", "turn": 1, "step": 1, "name": "write_file",
+                   "arguments": {"path": "a.py", "content": "one\nTWO\n"}, "refused": "not granted"}),
+            now,
+        );
+    }
+
+    /// Asked about before it is shown, a `y` would be to something unseen.
+    #[test]
+    fn a_held_write_is_asked_about_once_its_change_is_shown() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        write_held(&mut app, now);
+        let [Want::File { path, call, .. }] = &app.wants()[..] else {
+            panic!("the file is not looked at");
+        };
+        assert_eq!(path, "a.py");
+        let call = *call;
+        assert!(key(&mut app, 'y', now + SETTLE).is_none());
+        assert_eq!(app.editor.text(), "y");
+
+        let shown = now + SETTLE;
+        app.compared((9, 9, None), &Now::Absent, shown);
+        app.compared(call, &Now::Text("one\ntwo\n".into()), shown);
+        let said = done(&mut app);
+        assert!(said.contains("1   one"), "{said}");
+        assert!(
+            said.contains("2 - two") && said.contains("2 + TWO"),
+            "{said}"
+        );
+        // The pause counts from when it was asked, and not from when it was held.
+        assert!(key(&mut app, 'y', shown).is_none());
+        assert!(matches!(
+            key(&mut app, 'y', shown + SETTLE),
+            Some(Action::Send(ClientMessage::AnswerCall { .. }))
+        ));
+    }
+
+    #[test]
+    fn a_held_write_whose_turn_ended_is_not_asked_about() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        write_held(&mut app, now);
+        hear(
+            &mut app,
+            json!({"type": "ended", "turn": 1, "reason": "cancelled", "usage": null}),
+            now,
+        );
+        app.compared((1, 1, None), &Now::Absent, now);
+        assert!(app.asked.is_none());
+    }
+
+    #[test]
+    fn a_write_nobody_was_asked_about_says_what_it_did() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        let content = "line\n".repeat(50);
+        hear(
+            &mut app,
+            json!({"type": "tool_call", "turn": 1, "step": 1, "name": "write_file",
+                   "arguments": {"path": "a.py", "content": content}}),
+            now,
+        );
+        hear(
+            &mut app,
+            json!({"type": "tool_result", "turn": 1, "step": 1, "name": "write_file",
+                   "verdict": {"allowed": true, "rule": "asked", "enforced_by": {"by": "process"}},
+                   "error": null, "output": "", "truncated": false, "duration_ms": 3}),
+            now,
+        );
+        let said = done(&mut app);
+        assert!(
+            said.contains("+ line") && said.contains("30 more lines"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_file_is_picked_as_it_is_typed_and_goes_with_the_prompt() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        let none = KeyModifiers::NONE;
+        for c in "fix @car".chars() {
+            key(&mut app, c, now);
+        }
+        assert!(matches!(&app.wants()[..], [Want::Files { .. }]));
+        let file = |path: &str| File {
+            path: path.into(),
+            bytes: 9000,
+        };
+        app.listed(
+            vec![file("card.py"), file("cart.py"), file("other.py")],
+            now,
+        );
+        let rows = app.live(100, 24, now).rows.join("\n");
+        assert!(
+            rows.contains("cart.py") && !rows.contains("other.py"),
+            "{rows}"
+        );
+        press(&mut app, KeyCode::Down, none, now);
+        assert!(press(&mut app, KeyCode::Enter, none, now).is_none());
+        assert_eq!(app.editor.text(), "fix @cart.py ");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter, none, now),
+            Some(Action::Send(ClientMessage::Prompt { files, .. })) if files == ["cart.py"]
+        ));
+        hear(
+            &mut app,
+            json!({"type": "grounded", "turn": 1, "spans": [{"spec": "cart.py", "origin": "attached"},
+                                                             {"spec": "x.py", "origin": "selected"}]}),
+            now,
+        );
+        let said = done(&mut app);
+        assert!(said.contains("with cart.py, the first 8 KB of 8"), "{said}");
+        assert!(!said.contains("x.py"), "{said}");
+    }
+
+    /// Pasted whole, a prompt may be sent before the files are known.
+    #[test]
+    fn a_prompt_sent_before_the_files_came_waits_for_them() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        hello(&mut app, "s1", "small", now);
+        app.typed(Event::Paste("fix @a.py".into()), now);
+        assert!(press(&mut app, KeyCode::Enter, KeyModifiers::NONE, now).is_none());
+        let file = File {
+            path: "a.py".into(),
+            bytes: 1,
+        };
+        assert!(matches!(
+            app.listed(vec![file], now),
+            Some(Action::Send(ClientMessage::Prompt { files, .. })) if files == ["a.py"]
+        ));
+    }
+
+    #[test]
+    fn a_prompt_sent_before_is_found_and_written_again() {
+        let now = Instant::now();
+        let mut app = App::new("here".into(), Destination::default());
+        app.editor
+            .remember(vec!["first one".into(), "second\none".into()]);
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE, now);
+        assert_eq!(app.editor.text(), "second\none");
+        app.editor.clear();
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL, now);
+        for c in "first".chars() {
+            key(&mut app, c, now);
+        }
+        assert!(press(&mut app, KeyCode::Enter, KeyModifiers::NONE, now).is_none());
+        assert_eq!(app.editor.text(), "first one");
+    }
+
     #[test]
     fn the_window_is_read_once_a_turn_and_said() {
         let now = Instant::now();
         let mut app = App::new("here".into(), Destination::default());
         hello(&mut app, "s1", "small", now);
-        assert_eq!(app.unmeasured(), None);
+        assert_eq!(app.wants(), []);
         hear(
             &mut app,
             json!({"type": "ended", "turn": 1, "reason": "stop", "usage": null}),
             now,
         );
-        assert_eq!(app.unmeasured().as_deref(), Some("s1"));
-        assert_eq!(app.unmeasured(), None);
+        let session = "s1".to_string();
+        assert_eq!(app.wants(), [Want::Window { session }]);
+        assert_eq!(app.wants(), []);
         app.measured(Some((8_192, Some(32_768))));
         let rows = app.live(100, 24, now).rows.join("\n");
         assert!(rows.contains("25% of 32k"), "{rows}");

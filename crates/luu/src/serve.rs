@@ -2161,6 +2161,7 @@ pub async fn bind(options: ServeOptions) -> Result<Serving> {
         .route("/api/postures.json", get(get_postures))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions.json", get(list_sessions))
+        .route("/api/prompts", get(list_prompts))
         .route(
             "/api/sessions/{id}",
             get(get_session)
@@ -2193,6 +2194,7 @@ pub async fn bind(options: ServeOptions) -> Result<Serving> {
         // every path.
         .route("/api/workspace/tree", get(get_workspace_tree))
         .route("/api/workspace/file", get(get_workspace_file))
+        .route("/api/workspace/files", get(get_workspace_files))
         .route("/api/workspace/rename", post(post_workspace_rename))
         .route("/api/workspace/git-status", get(get_workspace_git_status))
         .route("/api/workspace/git-diff", get(get_workspace_git_diff))
@@ -4347,8 +4349,8 @@ async fn handle_client_message(app: &Arc<App>, live: &Arc<LiveSession>, message:
         // Answered by the transport, which is the only half that knows whether
         // this connection had to greet at all.
         ClientMessage::Hello { .. } => {}
-        ClientMessage::Prompt { text } => {
-            on_prompt(app.clone(), live.clone(), text).await;
+        ClientMessage::Prompt { text, files } => {
+            on_prompt(app.clone(), live.clone(), text, files).await;
         }
         ClientMessage::Cancel => {
             let session = live.session.lock().await;
@@ -4583,7 +4585,7 @@ async fn refuse(
 /// is open — so the prompt runs, and the gate is opened by
 /// [`request_plan`] or by the model suggesting one. See
 /// `RECORD/2026-09-20.every-turn-belongs-to-a-job.completed.md` §third.
-async fn on_prompt(app: Arc<App>, live: Arc<LiveSession>, prompt: String) {
+async fn on_prompt(app: Arc<App>, live: Arc<LiveSession>, prompt: String, files: Vec<String>) {
     // A prompt arriving while a plan is on the table **is** the answer *more
     // changes*, which is the same answer as decline: the person is typing the
     // change they want instead of pressing a button. Refusing it here would be
@@ -4607,7 +4609,38 @@ async fn on_prompt(app: Arc<App>, live: Arc<LiveSession>, prompt: String) {
             .await;
     }
 
-    start_turn(app, live.clone(), prompt).await;
+    start_turn(app, live.clone(), prompt, files).await;
+}
+
+/// How many files one prompt may bring.
+const ATTACHED: usize = 10;
+
+/// The files a person attached, read under `sandbox`, or why the prompt cannot
+/// be sent with them.
+async fn attach(
+    sandbox: Arc<agent_core::sandbox::Sandbox>,
+    files: &[String],
+) -> Result<Vec<Fragment>, String> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    if files.len() > ATTACHED {
+        return Err(format!(
+            "{} files attached, and a prompt takes {ATTACHED}",
+            files.len()
+        ));
+    }
+    let files = files.to_vec();
+    blocking(move || {
+        files
+            .iter()
+            .map(|file| {
+                let spec = agent_core::fragment::Spec::parse(file);
+                agent_core::fragment::load(&sandbox, &spec).map_err(|error| error.to_string())
+            })
+            .collect()
+    })
+    .await
 }
 
 /// Asks the agent for a plan over the draft as it stands.
@@ -4673,7 +4706,7 @@ async fn request_plan(app: Arc<App>, live: Arc<LiveSession>) {
     };
 
     let Some((turn, cancel_rx, request, _code)) =
-        begin_turn(&app, &live, PLAN_OVER_DRAFT, Some(PLANNING)).await
+        begin_turn(&app, &live, PLAN_OVER_DRAFT, &[], Some(PLANNING)).await
     else {
         return;
     };
@@ -5419,6 +5452,7 @@ async fn begin_turn(
     app: &Arc<App>,
     live: &Arc<LiveSession>,
     prompt: &str,
+    files: &[String],
     instruction: Option<&str>,
 ) -> Option<(
     TurnId,
@@ -5434,7 +5468,7 @@ async fn begin_turn(
     // turn may read is decided by the plan when there is one and by this when
     // there is not.
     let agency = live.agency().await;
-    let (turn, job, cancel_rx, selection, prompt_sent, tool_specs, reuse, code) = {
+    let (turn, job, cancel_rx, selection, prompt_sent, tool_specs, reuse, code, by_hand) = {
         let mut session = live.session.lock().await;
         if let Some(running) = session.current {
             drop(session);
@@ -5448,6 +5482,17 @@ async fn begin_turn(
             .await;
             return None;
         }
+        // What a person attached, before anything moves: one that cannot be
+        // read is a prompt not sent. Under this turn's own sandbox, which is
+        // the plan's where there is one.
+        let attached = match attach(turn_sandbox(&session, &agency), files).await {
+            Ok(attached) => attached,
+            Err(why) => {
+                drop(session);
+                refuse(app, live, "prompt", Refusal::Attached, why).await;
+                return None;
+            }
+        };
         let turn = session.next_turn;
         session.next_turn += 1;
         session.current = Some(turn);
@@ -5552,6 +5597,11 @@ async fn begin_turn(
                 .collect()
             }
         };
+        // The person's first, and not a second time where the selector agrees.
+        let by_hand = attached.len();
+        let mut together = attached;
+        together.extend(code.into_iter().filter(|one| !files.contains(&one.path)));
+        let code = together;
         // Selected under the same lock that hands out the turn number, so the
         // history a turn is built from is the history at the moment it started.
         let selection =
@@ -5575,6 +5625,7 @@ async fn begin_turn(
             tool_specs,
             reuse,
             code,
+            by_hand,
         )
     };
 
@@ -5590,23 +5641,12 @@ async fn begin_turn(
     )
     .await;
     // What it was asked *with*, by reference, straight after what was asked.
-    // Every span here is `Selected`: this surface has no `--fragment`, so
-    // nothing in a session the store holds was attached by hand — which is the
-    // half of `RECORD/2026-09-19.fragments-by-reference.completed.md` §Two
-    // things that decides how much the resume is restoring on the person's
-    // behalf rather than on the selector's.
     if !code.is_empty() {
         app.publish(
             live,
             Event::Protocol(ServerMessage::Grounded {
                 turn,
-                spans: code
-                    .iter()
-                    .map(|fragment| protocol::Grounding {
-                        spec: fragment.path.clone(),
-                        origin: protocol::Origin::Selected,
-                    })
-                    .collect(),
+                spans: crate::grounded_spans(&code, by_hand),
             }),
         )
         .await;
@@ -5753,8 +5793,9 @@ async fn begin_turn(
     ))
 }
 
-async fn start_turn(app: Arc<App>, live: Arc<LiveSession>, prompt: String) {
-    let Some((turn, cancel_rx, request, code)) = begin_turn(&app, &live, &prompt, None).await
+async fn start_turn(app: Arc<App>, live: Arc<LiveSession>, prompt: String, files: Vec<String>) {
+    let Some((turn, cancel_rx, request, code)) =
+        begin_turn(&app, &live, &prompt, &files, None).await
     else {
         return;
     };
@@ -6344,6 +6385,13 @@ async fn get_workspace_tree(
         Ok(tree) => Json(tree).into_response(),
         Err(error) => workspace_error(error),
     }
+}
+
+/// Every file of the session's folder that git does not ignore, for a surface
+/// that completes a path as it is typed.
+async fn get_workspace_files(State(state): State<AppRouterState>) -> Response {
+    let sandbox = workspace_sandbox(&state).await;
+    Json(blocking(move || workspace::files(&sandbox)).await).into_response()
 }
 
 async fn get_workspace_file(
@@ -11385,16 +11433,14 @@ async fn list_sessions(
     State(state): State<AppRouterState>,
     Query(asked): Query<InFolder>,
 ) -> Response {
-    let folder = match &asked.folder {
+    let folder = match asked
+        .folder
+        .as_deref()
+        .map(|folder| in_folder(&state, folder))
+    {
         None => None,
-        Some(folder) => match folder_under_root(&state.app, Some(folder)) {
-            Ok(Some(folder)) => Some(folder),
-            Ok(None) => {
-                let root = state.app.root_of(&owner_key());
-                Some(root.canonicalize().unwrap_or(root))
-            }
-            Err(refused) => return refused.into_response(),
-        },
+        Some(Ok(folder)) => Some(folder),
+        Some(Err(refused)) => return refused.into_response(),
     };
     let current = state.app.current();
     // A live session's last turn, from the fold in memory: the store saves a
@@ -11515,6 +11561,46 @@ async fn list_sessions(
 #[derive(serde::Deserialize)]
 struct InFolder {
     folder: Option<String>,
+}
+
+/// A folder named as a new session names it, as the path its sessions keep.
+fn in_folder(state: &AppRouterState, folder: &str) -> Result<PathBuf, (StatusCode, String)> {
+    let root = || {
+        let root = state.app.root_of(&owner_key());
+        root.canonicalize().unwrap_or(root)
+    };
+    Ok(folder_under_root(&state.app, Some(folder))?.unwrap_or_else(root))
+}
+
+/// `GET /api/prompts?folder=`: what was last asked in a folder, the oldest
+/// first, for a prompt's own history. Read out of the sessions rather than kept
+/// beside them, so a session deleted takes its prompts with it.
+async fn list_prompts(
+    State(state): State<AppRouterState>,
+    Query(asked): Query<InFolder>,
+) -> Response {
+    let folder = match in_folder(&state, asked.folder.as_deref().unwrap_or_default()) {
+        Ok(folder) => folder,
+        Err(refused) => return refused.into_response(),
+    };
+    let Some(store) = &state.app.store else {
+        return Json(Vec::<String>::new()).into_response();
+    };
+    let asking = who();
+    let found = store.lock().await.prompts(&folder.display().to_string());
+    match found {
+        Ok(found) => {
+            let mut prompts: Vec<String> = found
+                .into_iter()
+                .filter(|(owner, _)| sees_stored(&asking, owner))
+                .map(|(_, prompt)| prompt)
+                .collect();
+            prompts.dedup();
+            let old = prompts.len().saturating_sub(200);
+            Json(prompts.split_off(old)).into_response()
+        }
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")).into_response(),
+    }
 }
 
 /// What a new session may choose: where it sends, which model there, and what
@@ -14149,7 +14235,13 @@ mod tests {
         // `start_turn` spawns the turn and returns; it does not run it. The
         // turn itself finishes on its own task, so the assertion waits for
         // the state it left behind rather than for `start_turn` itself.
-        start_turn(app.clone(), live.clone(), "list the directory".into()).await;
+        start_turn(
+            app.clone(),
+            live.clone(),
+            "list the directory".into(),
+            Vec::new(),
+        )
+        .await;
         assert!(
             until(&app, |s| s.context.turns().len() == 1).await,
             "the turn never finished",
@@ -14944,7 +15036,7 @@ mod tests {
         let _live = app.current();
         let _live = app.current();
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "have a look".into()).await;
+        on_prompt(app.clone(), live.clone(), "have a look".into(), Vec::new()).await;
         assert!(
             until(&app, |s| s.context.turns().len() == 1).await,
             "the prompt never ran",
@@ -14969,7 +15061,7 @@ mod tests {
     async fn a_plan_the_model_suggests_reaches_the_gate() {
         let app = app(&[PLAN]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await, "no proposal");
 
         let session = live.session.lock().await;
@@ -14991,7 +15083,7 @@ mod tests {
     async fn request_plan_asks_for_one_over_the_draft() {
         let app = app(&["looked around", PLAN]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "have a look".into()).await;
+        on_prompt(app.clone(), live.clone(), "have a look".into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 1).await);
 
         request_plan(app.clone(), live.clone()).await;
@@ -15012,7 +15104,7 @@ mod tests {
     async fn approving_closes_the_draft_and_opens_the_job() {
         let app = app(&[PLAN, "the answer"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
 
         approve(&app).await;
@@ -15111,7 +15203,7 @@ mod tests {
     async fn an_approved_job_without_its_narrowing_runs_on_nothing() {
         let app = app(&[PLAN, "the answer"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
         approve(&app).await;
         assert!(until(&app, |s| s.context.jobs().len() == 2).await);
@@ -15166,7 +15258,7 @@ mod tests {
     async fn declining_keeps_the_draft_open_and_keeps_its_turns() {
         let app = app(&[PLAN, "still looking"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
 
         decline_plan(app.clone(), live.clone()).await;
@@ -15182,7 +15274,13 @@ mod tests {
             assert_eq!(session.context.rounds().len(), 1, "the round is kept");
         }
 
-        on_prompt(app.clone(), live.clone(), "what about this".into()).await;
+        on_prompt(
+            app.clone(),
+            live.clone(),
+            "what about this".into(),
+            Vec::new(),
+        )
+        .await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
         let session = live.session.lock().await;
         assert_eq!(
@@ -15198,10 +15296,16 @@ mod tests {
     async fn a_prompt_while_a_plan_is_on_the_table_is_more_changes() {
         let app = app(&[PLAN, "adjusted"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
 
-        on_prompt(app.clone(), live.clone(), "make it two flags".into()).await;
+        on_prompt(
+            app.clone(),
+            live.clone(),
+            "make it two flags".into(),
+            Vec::new(),
+        )
+        .await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         let session = live.session.lock().await;
@@ -15218,12 +15322,18 @@ mod tests {
     async fn a_prompt_inside_a_live_job_is_a_turn_and_not_another_gate() {
         let app = app(&[PLAN, "the answer", "and the tests"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
         approve(&app).await;
         assert!(until(&app, |s| s.context.jobs().len() == 2).await);
 
-        on_prompt(app.clone(), live.clone(), "now the tests".into()).await;
+        on_prompt(
+            app.clone(),
+            live.clone(),
+            "now the tests".into(),
+            Vec::new(),
+        )
+        .await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         let session = live.session.lock().await;
@@ -15240,11 +15350,11 @@ mod tests {
     async fn closing_folds_the_job_and_reopening_unfolds_it() {
         let app = app(&[PLAN, "the answer"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
         approve(&app).await;
         assert!(until(&app, |s| s.context.jobs().len() == 2).await);
-        on_prompt(app.clone(), live.clone(), "do it".into()).await;
+        on_prompt(app.clone(), live.clone(), "do it".into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         close_job(app.clone(), live.clone(), 2).await;
@@ -15311,13 +15421,13 @@ mod tests {
         );
         let live = app.current();
 
-        on_prompt(app.clone(), live.clone(), ASK.into()).await;
+        on_prompt(app.clone(), live.clone(), ASK.into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
         approve(&app).await;
         assert!(until(&app, |s| s.context.jobs().len() == 2).await);
         // The drafting turn ran before the gate; the turn the plan confines is
         // the one after it.
-        on_prompt(app.clone(), live.clone(), ASK.into()).await;
+        on_prompt(app.clone(), live.clone(), ASK.into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         let held = |session: &Session, turn: usize| -> String {
@@ -15340,7 +15450,7 @@ mod tests {
         )
         .expect("the edit");
 
-        on_prompt(app.clone(), live.clone(), ASK.into()).await;
+        on_prompt(app.clone(), live.clone(), ASK.into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         let session = live.session.lock().await;
@@ -15398,13 +15508,13 @@ mod tests {
             "the unnarrowed selection reached only {reach:?}, so confining it proves nothing",
         );
 
-        on_prompt(app.clone(), live.clone(), ASK.into()).await;
+        on_prompt(app.clone(), live.clone(), ASK.into(), Vec::new()).await;
         assert!(until(&app, |s| s.pending.is_some()).await);
         approve(&app).await;
         assert!(until(&app, |s| s.context.jobs().len() == 2).await);
         // The drafting turn ran before the gate; the turn the plan confines is
         // the one after it.
-        on_prompt(app.clone(), live.clone(), ASK.into()).await;
+        on_prompt(app.clone(), live.clone(), ASK.into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 2).await);
 
         let session = live.session.lock().await;
@@ -15432,7 +15542,7 @@ mod tests {
     async fn a_model_that_answers_in_prose_still_gets_a_gate() {
         let app = app(&["I'll read the CLI and add it.", "still prose, I'm afraid"]);
         let live = app.current();
-        on_prompt(app.clone(), live.clone(), "add a flag".into()).await;
+        on_prompt(app.clone(), live.clone(), "add a flag".into(), Vec::new()).await;
         assert!(until(&app, |s| s.context.turns().len() == 1).await);
         assert!(
             live.session.lock().await.pending.is_none(),

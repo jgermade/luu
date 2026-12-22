@@ -463,6 +463,23 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// What was asked in the last sessions of `folder`, the oldest first, each with
+    /// whose session it is.
+    pub fn prompts(&self, folder: &str) -> Result<Vec<(Option<String>, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT owner, json_extract(turn.value, '$.prompt') AS prompt
+             FROM (SELECT id AS session, owner, view,
+                          COALESCE(written_at, started_at) AS written
+                   FROM sessions WHERE json_extract(view, '$.posture.folder') = ?1
+                   ORDER BY written DESC LIMIT 50),
+                  json_each(view, '$.turns') AS turn
+             WHERE prompt IS NOT NULL
+             ORDER BY written, session, turn.id",
+        )?;
+        let rows = statement.query_map([folder], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whose a stored session is: `None` when there is no such session,
     /// `Some(None)` for one that belongs to nobody.
     pub fn owner_of(&self, id: &str) -> Result<Option<Option<String>>> {

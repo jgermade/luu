@@ -6,7 +6,10 @@
 //! the questions it asks. See `RECORD/2026-12-22.luu-code.WIP.md`.
 
 mod app;
+mod diff;
 mod editor;
+mod files;
+mod markdown;
 mod pick;
 mod reply;
 mod screen;
@@ -23,7 +26,7 @@ use futures_util::StreamExt;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
-use app::{Action, App, Ask};
+use app::{Action, App, Ask, Want};
 use pick::Choice;
 use screen::{Screen, dim, yellow};
 use server::{Client, Destination, Joined, Server, Socket, Window, reach, send};
@@ -47,6 +50,8 @@ pub async fn run(options: Options) -> Result<()> {
              from a pipe"
         );
     }
+    // Ready before the first block of code is, and beside everything else.
+    std::thread::spawn(crate::highlight::warm);
     let here = std::env::current_dir().context("the working directory")?;
     let (client, joined, server) = reach(&options, &here).await?;
     let Joined {
@@ -137,7 +142,12 @@ async fn talk(app: &mut App, client: &Client, socket: &mut Socket) -> Result<()>
     // One thing is asked of the server at a time, beside the conversation and
     // not in its way.
     let mut asking: Option<JoinHandle<Result<Answer>>> = None;
-    let mut measuring: Option<JoinHandle<Option<Window>>> = None;
+    // And what the screen wants, each in its own time.
+    let (found, mut finds) = tokio::sync::mpsc::unbounded_channel();
+    {
+        let (client, found) = (client.clone(), found.clone());
+        tokio::spawn(async move { found.send(Found::Prompts(client.prompts().await)) });
+    }
     let mut dirty = true;
     let ended = loop {
         tokio::select! {
@@ -146,9 +156,9 @@ async fn talk(app: &mut App, client: &Client, socket: &mut Socket) -> Result<()>
                 // The clock in the status row.
                 dirty |= app.is_busy() && now % 30 == 0;
                 seconds = now;
-                if let Some(id) = app.unmeasured() {
-                    let client = client.clone();
-                    measuring = Some(tokio::spawn(async move { client.window(&id).await }));
+                for want in app.wants() {
+                    let (client, found) = (client.clone(), found.clone());
+                    tokio::spawn(async move { found.send(find(client, want).await) });
                 }
                 if std::mem::take(&mut dirty) {
                     paint(app, &mut screen, &mut out)?;
@@ -191,9 +201,21 @@ async fn talk(app: &mut App, client: &Client, socket: &mut Socket) -> Result<()>
                 }
                 Some(Ok(_)) => {}
             },
-            window = finished(&mut measuring) => {
+            Some(find) = finds.recv() => {
                 dirty = true;
-                app.measured(window.flatten());
+                match find {
+                    Found::Window(session, window) if session == app.session() => {
+                        app.measured(window);
+                    }
+                    Found::Files(session, files) if session == app.session() => {
+                        if let Some(Action::Send(message)) = app.listed(files, Instant::now()) {
+                            send(socket, &message).await?;
+                        }
+                    }
+                    Found::File(call, file) => app.compared(call, &file, Instant::now()),
+                    Found::Prompts(prompts) => app.editor.remember(prompts),
+                    Found::Window(..) | Found::Files(..) => {}
+                }
             }
             answer = finished(&mut asking) => {
                 dirty = true;
@@ -231,10 +253,37 @@ fn size() -> (usize, usize) {
 
 fn paint(app: &mut App, screen: &mut Screen, out: &mut impl Write) -> Result<()> {
     let (cols, lines) = size();
+    app.wide(cols);
     let done = app.take_done();
     let live = app.live(cols, lines, Instant::now());
     screen.draw(out, &done, live, (cols, lines))?;
     Ok(())
+}
+
+/// What the server answered to a [`Want`], and the session it is about.
+enum Found {
+    Window(String, Option<Window>),
+    Files(String, Vec<files::File>),
+    File(app::CallId, diff::Now),
+    Prompts(Vec<String>),
+}
+
+async fn find(client: Client, want: Want) -> Found {
+    match want {
+        Want::Window { session } => {
+            let window = client.window(&session).await;
+            Found::Window(session, window)
+        }
+        Want::Files { session } => {
+            let files = client.files(&session).await;
+            Found::Files(session, files)
+        }
+        Want::File {
+            session,
+            path,
+            call,
+        } => Found::File(call, client.file(&session, &path).await),
+    }
 }
 
 /// What the server answered to an [`Ask`].

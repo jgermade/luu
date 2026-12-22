@@ -325,3 +325,44 @@ async fn a_server_with_a_token_is_given_it() {
     gone(&mut pty).await;
     assert!(!seen.text.contains("the-right-one"), "{}", seen.text);
 }
+
+/// What a person has to hand while they write: the folder's files, and what
+/// they asked in it before.
+#[tokio::test]
+async fn a_file_goes_with_the_prompt_and_the_prompt_is_kept() {
+    let dir = scratch("files");
+    let project = dir.join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/cart.py"), "def total():\n    return 41\n").unwrap();
+    let edit = "```tool\n{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/cart.py\",\
+                \"old_string\":\"41\",\"new_string\":\"42\"}}\n```";
+    let (_server, url) = serve(&dir, &[edit.into(), "It was **one** short.".into()]).await;
+    let mut pty = code(&dir, &["--url", &url]);
+    let mut seen = Seen::default();
+    until(&mut pty, &mut seen, "/help").await;
+    pty.write(b"why is @cart".to_vec());
+    until(&mut pty, &mut seen, "Tab or Enter picks").await;
+    pty.write(b"\twrong\r".to_vec());
+    until(&mut pty, &mut seen, "with src/cart.py").await;
+    // The change with the file around it, though the call only names a number.
+    until(&mut pty, &mut seen, "1   def total():").await;
+    until(&mut pty, &mut seen, "2 -     return 41").await;
+    until(&mut pty, &mut seen, "2 +     return 42").await;
+    until(&mut pty, &mut seen, "Allow it?").await;
+    tokio::time::sleep(SETTLED).await;
+    pty.write(b"y".to_vec());
+    until(&mut pty, &mut seen, "It was \x1b[1mone\x1b[22m short.").await;
+    until(&mut pty, &mut seen, "/help").await;
+    pty.write(vec![4]);
+    gone(&mut pty).await;
+
+    // Another run in the same folder begins with what was asked in this one.
+    let mut pty = code(&dir, &["--url", &url]);
+    let mut seen = Seen::default();
+    until(&mut pty, &mut seen, "/help").await;
+    tokio::time::sleep(SETTLED).await;
+    pty.write(b"\x1b[A".to_vec());
+    until(&mut pty, &mut seen, "why is @src/cart.py wrong").await;
+    pty.write(vec![3, 4]);
+    gone(&mut pty).await;
+}

@@ -89,6 +89,9 @@ pub enum LoadError {
     },
 }
 
+/// A file is read whole even for a few lines of it, and past this it is not.
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Reads one fragment, through the sandbox.
 pub fn load(sandbox: &Sandbox, spec: &Spec) -> Result<Fragment, LoadError> {
     let check = sandbox.check_path(&spec.path, Access::Read);
@@ -129,6 +132,14 @@ pub fn load(sandbox: &Sandbox, spec: &Spec) -> Result<Fragment, LoadError> {
 }
 
 fn read(path: &Path) -> std::io::Result<String> {
+    // Asked before it is opened: a pipe has no end to read to.
+    let about = std::fs::metadata(path)?;
+    if !about.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    if about.len() > MAX_READ_BYTES {
+        return Err(std::io::Error::other("it is too big to take a piece of"));
+    }
     std::fs::read_to_string(path)
 }
 

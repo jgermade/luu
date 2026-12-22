@@ -6,8 +6,13 @@ use super::server::Destination;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
-    Session { id: String, live: bool },
+    Session {
+        id: String,
+        live: bool,
+    },
     Model(Destination),
+    /// One sent before, to be written again.
+    Prompt(String),
 }
 
 /// Its text is safe to print: whoever makes one passed it through `plain`.
