@@ -335,11 +335,8 @@ struct ApiError {
     message: Option<String>,
 }
 
-/// What one SSE `data:` payload stands for.
-///
-/// Three outcomes and not two: a payload can carry text, or the stop reason, or
-/// the usage that arrives *after* it on its own event — so a parse cannot
-/// return a single `Chunk` and be done.
+/// One thing an SSE `data:` payload carries: text, the stop reason, or the
+/// usage that usually arrives *after* it on its own event.
 #[derive(Debug, PartialEq, Eq)]
 enum Parsed {
     Text(String),
@@ -349,11 +346,14 @@ enum Parsed {
     Calls(Vec<(usize, Option<String>, Option<String>)>),
     Stop(StopReason),
     Usage(Usage),
-    /// A keep-alive, an empty delta, or the role-only first event.
-    Nothing,
 }
 
-fn parse_event(payload: &[u8]) -> Result<Parsed, BackendError> {
+/// Everything one payload carries, in the order it was said: **a server may put
+/// all three on one event**, and the last words of a reply then come with its
+/// `finish_reason`. Empty for a keep-alive, an empty delta, or the role-only
+/// first event. See
+/// `RECORD/2026-12-22.the-last-words-came-with-the-stop.completed.md`.
+fn parse_event(payload: &[u8]) -> Result<Vec<Parsed>, BackendError> {
     let event: Event =
         serde_json::from_slice(payload).map_err(|e| BackendError::Malformed(e.to_string()))?;
 
@@ -363,12 +363,24 @@ fn parse_event(payload: &[u8]) -> Result<Parsed, BackendError> {
         ));
     }
 
+    let mut out = Vec::new();
     if let Some(choice) = event.choices.first() {
-        // Before the stop reason, because a server may send the last fragment
-        // of a call on the same event as `finish_reason`, and the stop is
-        // implied by `[DONE]` anyway where it is lost this way.
+        fn said(text: &Option<String>) -> Option<&str> {
+            text.as_deref().filter(|t| !t.is_empty())
+        }
+        let text = said(&choice.delta.content);
+        let thinking =
+            said(&choice.delta.reasoning_content).or_else(|| said(&choice.delta.reasoning));
+        match (thinking, text) {
+            (Some(thinking), text) => out.push(Parsed::Reasoning(
+                thinking.to_string(),
+                text.map(str::to_string),
+            )),
+            (None, Some(text)) => out.push(Parsed::Text(text.to_string())),
+            (None, None) => {}
+        }
         if !choice.delta.tool_calls.is_empty() {
-            return Ok(Parsed::Calls(
+            out.push(Parsed::Calls(
                 choice
                     .delta
                     .tool_calls
@@ -385,7 +397,7 @@ fn parse_event(payload: &[u8]) -> Result<Parsed, BackendError> {
             ));
         }
         if let Some(reason) = &choice.finish_reason {
-            return Ok(Parsed::Stop(match reason.as_str() {
+            out.push(Parsed::Stop(match reason.as_str() {
                 "stop" => StopReason::Stop,
                 // A reply that ends in a call the server parsed ended the way
                 // a reply with a fenced call does: normally. The call itself
@@ -396,34 +408,14 @@ fn parse_event(payload: &[u8]) -> Result<Parsed, BackendError> {
                 _ => StopReason::Other,
             }));
         }
-        fn said(text: &Option<String>) -> Option<&str> {
-            text.as_deref().filter(|t| !t.is_empty())
-        }
-        let text = said(&choice.delta.content);
-        if let Some(thinking) =
-            said(&choice.delta.reasoning_content).or_else(|| said(&choice.delta.reasoning))
-        {
-            return Ok(Parsed::Reasoning(
-                thinking.to_string(),
-                text.map(str::to_string),
-            ));
-        }
-        if let Some(text) = text {
-            return Ok(Parsed::Text(text.to_string()));
-        }
     }
-
-    // The usage event carries an empty `choices`, so it is checked after them
-    // and not instead: a server that sends both on one event still streams its
-    // text.
     if let Some(usage) = event.usage {
-        return Ok(Parsed::Usage(Usage {
+        out.push(Parsed::Usage(Usage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
         }));
     }
-
-    Ok(Parsed::Nothing)
+    Ok(out)
 }
 
 /// The `data:` payload of one SSE line, or `None` for a line that is not one —
@@ -725,7 +717,8 @@ impl Backend for OpenAi {
                         done = true;
                         continue;
                     }
-                    match parse_event(payload)? {
+                    for parsed in parse_event(payload)? {
+                    match parsed {
                         Parsed::Text(text) => {
                             let mut up = String::new();
                             if std::mem::take(&mut thinking) {
@@ -759,7 +752,7 @@ impl Backend for OpenAi {
                         }
                         Parsed::Stop(reason) => stop = Some(reason),
                         Parsed::Usage(reported) => usage = Some(reported),
-                        Parsed::Nothing => {}
+                    }
                     }
                 }
             }
@@ -805,11 +798,11 @@ mod tests {
     #[test]
     fn a_text_delta_is_text_and_an_empty_one_is_nothing() {
         let event = br#"{"choices":[{"delta":{"content":"Hola"}}]}"#;
-        assert_eq!(parse_event(event).unwrap(), Parsed::Text("Hola".into()));
+        assert_eq!(parse_event(event).unwrap(), [Parsed::Text("Hola".into())]);
 
         // The first event of every stream: a role and no content.
         let role = br#"{"choices":[{"delta":{"role":"assistant"}}]}"#;
-        assert_eq!(parse_event(role).unwrap(), Parsed::Nothing);
+        assert_eq!(parse_event(role).unwrap(), []);
     }
 
     /// Reasoning in a field of its own, by either name; the empty ones of a
@@ -819,20 +812,20 @@ mod tests {
         let deepseek = br#"{"choices":[{"delta":{"content":null,"reasoning_content":"hm"}}]}"#;
         assert_eq!(
             parse_event(deepseek).unwrap(),
-            Parsed::Reasoning("hm".into(), None)
+            [Parsed::Reasoning("hm".into(), None)]
         );
         let openrouter = br#"{"choices":[{"delta":{"reasoning":"hm"}}]}"#;
         assert_eq!(
             parse_event(openrouter).unwrap(),
-            Parsed::Reasoning("hm".into(), None)
+            [Parsed::Reasoning("hm".into(), None)]
         );
         let role =
             br#"{"choices":[{"delta":{"role":"assistant","content":"","reasoning_content":""}}]}"#;
-        assert_eq!(parse_event(role).unwrap(), Parsed::Nothing);
+        assert_eq!(parse_event(role).unwrap(), []);
         let both = br#"{"choices":[{"delta":{"content":"Hola","reasoning_content":"ok"}}]}"#;
         assert_eq!(
             parse_event(both).unwrap(),
-            Parsed::Reasoning("ok".into(), Some("Hola".into()))
+            [Parsed::Reasoning("ok".into(), Some("Hola".into()))]
         );
     }
 
@@ -877,12 +870,12 @@ mod tests {
     #[test]
     fn the_finish_reason_becomes_a_stop_reason_and_the_unknown_ones_say_so() {
         let stop = br#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
-        assert_eq!(parse_event(stop).unwrap(), Parsed::Stop(StopReason::Stop));
+        assert_eq!(parse_event(stop).unwrap(), [Parsed::Stop(StopReason::Stop)]);
 
         let length = br#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#;
         assert_eq!(
             parse_event(length).unwrap(),
-            Parsed::Stop(StopReason::Length)
+            [Parsed::Stop(StopReason::Length)]
         );
 
         // A `tool_calls` finish was `Other` while nothing read the call: then
@@ -890,12 +883,15 @@ mod tests {
         // that. Since the native transport the call comes up as text — see
         // `a_call_in_pieces_is_read` — so it ended the way a fenced call does.
         let tools = br#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#;
-        assert_eq!(parse_event(tools).unwrap(), Parsed::Stop(StopReason::Stop));
+        assert_eq!(
+            parse_event(tools).unwrap(),
+            [Parsed::Stop(StopReason::Stop)]
+        );
 
         let filtered = br#"{"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#;
         assert_eq!(
             parse_event(filtered).unwrap(),
-            Parsed::Stop(StopReason::Other)
+            [Parsed::Stop(StopReason::Other)]
         );
     }
 
@@ -908,11 +904,37 @@ mod tests {
         let last = br#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#;
         assert_eq!(
             parse_event(first).unwrap(),
-            Parsed::Calls(vec![(0, Some("read_file".into()), Some(String::new()))])
+            [Parsed::Calls(vec![(
+                0,
+                Some("read_file".into()),
+                Some(String::new())
+            )])]
         );
         assert_eq!(
             parse_event(last).unwrap(),
-            Parsed::Calls(vec![(0, None, Some("{\"path\":\"a\"}".into()))])
+            [
+                Parsed::Calls(vec![(0, None, Some("{\"path\":\"a\"}".into()))]),
+                Parsed::Stop(StopReason::Stop)
+            ]
+        );
+    }
+
+    /// As NVIDIA's hosted models send it: the last words of a reply on the
+    /// event that ends it. They were dropped, and with them the fence that
+    /// closed a call.
+    #[test]
+    fn the_last_words_may_share_their_event_with_the_stop_and_the_usage() {
+        let event = br#"{"choices":[{"delta":{"content":"ct`."},"finish_reason":"length"}],"usage":{"prompt_tokens":26,"completion_tokens":7}}"#;
+        assert_eq!(
+            parse_event(event).unwrap(),
+            [
+                Parsed::Text("ct`.".into()),
+                Parsed::Stop(StopReason::Length),
+                Parsed::Usage(Usage {
+                    prompt_tokens: 26,
+                    completion_tokens: 7,
+                })
+            ]
         );
     }
 
@@ -921,10 +943,10 @@ mod tests {
         let event = br#"{"choices":[],"usage":{"prompt_tokens":26,"completion_tokens":7}}"#;
         assert_eq!(
             parse_event(event).unwrap(),
-            Parsed::Usage(Usage {
+            [Parsed::Usage(Usage {
                 prompt_tokens: 26,
                 completion_tokens: 7,
-            })
+            })]
         );
     }
 
