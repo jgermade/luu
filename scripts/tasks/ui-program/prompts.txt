@@ -1,0 +1,10 @@
+# What a person types to have a small program written, in order. Sent through
+# the page, one at a time, with scripts/ui.mjs. The answers at the gate are the
+# driver's. `check.py` runs what came out; the model is never told about it.
+# See RECORD/2026-12-22.a-program-through-the-page.WIP.md.
+
+Write habits.py, a habit tracker for the terminal, in one file, Python 3 standard library only. It keeps its data in habits.json in the current directory. `python3 habits.py add NAME` adds a habit. `python3 habits.py done NAME` marks it done today, and `--date YYYY-MM-DD` marks another day. `python3 habits.py list` prints one line per habit, in the order added: the name, a space, and its streak. The streak is how many days in a row it was done, ending today, or ending yesterday if today is not done yet; otherwise 0. An unknown habit, or adding one twice, prints a message to stderr and exits 1.
+
+Write test_habits.py with unittest: the streak ending today, ending yesterday, broken by a gap, and the same day marked twice; and an unknown habit. Each test works in its own temporary directory. Run it, and fix what fails.
+
+Add `python3 habits.py remove NAME`, and `python3 habits.py list --json`, which prints a JSON array of objects with "name" and "streak". Add tests for both, and run them all.

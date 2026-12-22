@@ -81,7 +81,7 @@
       : !call.verdict
         ? { word: "running…", kind: "busy" }
         : !call.verdict.allowed
-          ? call.grant === "session"
+          ? call.grant === "session" && call.asked !== true
             ? { word: call.asked === false ? "denied for the session" : "denied earlier", kind: "bad" }
             : { word: call.asked === false ? "you denied it" : "denied", kind: "bad" }
           : call.error
@@ -145,9 +145,9 @@
   <div :if="open" class="body">
     <div :if="call?.verdict" class="line">
       <span :class="call.verdict.allowed ? 'ok' : 'bad'">{{ call.verdict.allowed ? "allowed" : "denied" }}</span>
-      <span :if="call.asked != null &amp;&amp; call.grant !== 'session' &amp;&amp; call.grant !== 'project'" class="dim">by you, for this call</span>
-      <span :if="call.grant === 'session'" class="dim">by you, for the session</span>
-      <span :if="call.grant === 'project'" class="dim">by you, always in this project</span>
+      <span :if="call.asked != null &amp;&amp; call.asked === call.verdict.allowed &amp;&amp; call.grant !== 'session' &amp;&amp; call.grant !== 'project'" class="dim">by you, for this call</span>
+      <span :if="call.grant === 'session' &amp;&amp; (call.verdict.allowed || call.asked !== true)" class="dim">by you, for the session</span>
+      <span :if="call.grant === 'project' &amp;&amp; call.verdict.allowed" class="dim">by you, always in this project</span>
       <span class="dim">— {{ call.verdict.rule }}</span>
     </div>
     <div :if="call?.error" class="line bad">{{ call.error }}</div>

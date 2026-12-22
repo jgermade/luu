@@ -5778,7 +5778,7 @@ async fn start_turn(app: Arc<App>, live: Arc<LiveSession>, prompt: String) {
     let wider = match sandbox.authority() {
         Authority::Draft(draft) if !app.approvers.required => Some(
             crate::grants::DraftCeiling::new(
-                &agency.sandbox,
+                &agency.answered(),
                 agency.composed(),
                 live.grants.clone(),
                 Authority::Person(*draft),

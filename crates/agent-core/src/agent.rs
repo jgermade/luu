@@ -560,7 +560,12 @@ pub async fn run_agent_turn(
             if let Escalation::Granted(wider, scope) = &escalation {
                 started = std::time::Instant::now();
                 result = run_call(tools, &call, wider, &limits).await;
-                grant = Some(*scope);
+                // An earlier yes that did not carry the call is not an answer
+                // to it: with no `asked`, a session's grant on a refusal reads
+                // as a person's no, which nobody gave.
+                if result.verdict.allowed {
+                    grant = Some(*scope);
+                }
             }
             if let Escalation::Forbidden = &escalation {
                 result = ToolOutcome::denied(Verdict::deny(PERSON_FORBADE));
@@ -1755,6 +1760,29 @@ mod tests {
         assert_eq!(step.asked, None);
         assert_eq!(step.grant, Some(crate::protocol::GrantScope::Session));
         assert!(fixture.root.join("example.html").exists());
+    }
+
+    /// An earlier yes whose sandbox refuses the call after all — a command
+    /// allowed for the session, in a directory it may not read. It is a
+    /// refusal, and nobody's no.
+    #[tokio::test]
+    async fn an_earlier_yes_that_does_not_reach_is_not_said_to_be_an_answer() {
+        let fixture = Fixture::new("ask-granted-short");
+        let ceiling = AlreadyGranted(fixture.sandbox.read_only());
+        let person = Says::new(false);
+        let (_stop, cancel) = watch::channel(false);
+        let (_, outcome) = draft_under(
+            &fixture,
+            &[WRITES_EXAMPLE, "done"],
+            &ceiling,
+            &person,
+            cancel,
+        )
+        .await;
+
+        let step = &outcome.steps[0];
+        assert!(!step.outcome.verdict.allowed);
+        assert_eq!((step.asked, step.grant), (None, None));
     }
 
     #[tokio::test]

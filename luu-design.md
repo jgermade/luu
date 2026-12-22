@@ -137,7 +137,10 @@ that ignores it whole — and the system's temporary folder, or in a container t
 container's own `/tmp` (an in-image path beside the image's toolchain, since the
 host's is not inside it). *El modo draft solo debe poder leer, y escribir en
 carpetas temporales.* The floor is `session::draft_floor`: `read_only`, then the
-scratch at read-write, the narrower rule winning under the read-only tree.
+scratch at read-write, the narrower rule winning under the read-only tree. **A
+person's yes keeps it** (since 2026-12-22): a command allowed in a draft runs
+with the session's lists *and* that scratch (`Agency::answered`), so an answer
+only ever adds.
 
 **The refusal names the draft, one turn in.** `Authority::Draft` carries an
 `Option<JobId>`: `None` on the first prompt of a session, where the sandbox is
