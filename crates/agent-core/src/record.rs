@@ -245,11 +245,28 @@ use crate::trace::TraceMessage;
 /// project (`protocol::VERSION` 14). See
 /// `RECORD/2026-11-09.always-in-this-project.completed.md`.
 ///
-/// **30 carries `system`**, the text `luu chat --system-file` sent in place of
-/// luu's own first line: whole, because a file's name says nothing once the
-/// file is edited. Absent means luu's own, in this format and every one before
-/// it. See `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
+/// **30 carries `arm`**, what a `luu chat` was told to change for a
+/// comparison: the system text and the tool descriptions sent in place of
+/// luu's own, whole, because a file's name says nothing once the file is
+/// edited, and whether repeated calls were remarked on. Absent means none of
+/// it, in this format and every one before it. See `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
 pub const FORMAT: u32 = 30;
+
+/// What one arm of a comparison changed, from `luu chat`'s flags. Each part is
+/// absent where the run used luu's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Arm {
+    /// `--system-file`: the system text, without the tool definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// `--describe-tool`: descriptions, by tool.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub descriptions: std::collections::BTreeMap<String, String>,
+    /// `--remind-repeats`: a call that repeats the one before it, with the same
+    /// result, says so in that result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remind_repeats: bool,
+}
 
 /// The posture a session ran under, as a recording names it.
 ///
@@ -522,11 +539,10 @@ pub enum RecordLine {
         /// absent for the fenced transport. See [`FORMAT`] 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_calls: Option<String>,
-        /// The system text the run was given in place of luu's own, whole and
-        /// without the tool definitions; absent for luu's own. See
-        /// [`FORMAT`] 30.
+        /// What the run changed for a comparison; absent for a plain one. See
+        /// [`FORMAT`] 30. Boxed for [`Posture::composed`]'s reason.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        system: Option<String>,
+        arm: Option<Box<Arm>>,
         /// Unix milliseconds. Every later line is relative to this.
         started_at: u64,
     },
@@ -563,7 +579,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
-            system: None,
+            arm: None,
             started_at: 1_700_000_000_000,
         };
         let token = RecordLine::Protocol {
@@ -757,7 +773,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
-            system: None,
+            arm: None,
             started_at: 1_700_000_000_000,
         };
         let arms =

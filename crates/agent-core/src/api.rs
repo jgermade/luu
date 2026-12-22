@@ -1694,7 +1694,7 @@ mod tests {
                 authority_draft: None,
                 authority_plan: None,
                 tool_calls: None,
-                system: None,
+                arm: None,
                 started_at: 1_700_000_000_000,
             },
             RecordLine::Protocol {
@@ -2260,7 +2260,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
-            system: None,
+            arm: None,
             started_at: 1_700_000_000_000,
         }
     }

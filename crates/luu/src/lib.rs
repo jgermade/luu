@@ -29,7 +29,7 @@ use agent_core::worker::{Runtime, Worker, WorkerConfig, WorkerError, WorkerSpec,
 use crate::provider::BackendKind;
 use crate::session::{
     Agency, DEFAULT_RESERVE, Event, PrefixTracker, Recorder, SYSTEM, counter_for, now_ms, rendered,
-    system_from,
+    text_from,
 };
 use anyhow::{Context, Result};
 
@@ -735,6 +735,17 @@ enum Command {
         /// candidates are in `scripts/tasks/system/`.
         #[arg(long, value_name = "PATH")]
         system_file: Option<std::path::PathBuf>,
+
+        /// Send this file's text as a tool's description, in place of its own:
+        /// `read_file=PATH`. Repeatable, and for the same comparisons; the
+        /// candidates are in `scripts/tasks/tools/`.
+        #[arg(long = "describe-tool", value_name = "NAME=PATH")]
+        describe_tools: Vec<String>,
+
+        /// When a call repeats the one before it and gets the same result, add
+        /// a line to that result saying so. Off until it is measured.
+        #[arg(long)]
+        remind_repeats: bool,
 
         /// Pin the sampler's temperature, so two runs meant to be compared
         /// differ only by what they're testing. Unset leaves it to the
@@ -1981,6 +1992,14 @@ enum EnforcementKind {
 }
 
 impl SandboxArgs {
+    /// The tools a run has: luu's six, or none.
+    fn tools(&self) -> Tools {
+        match self.no_tools {
+            true => Tools::new(Vec::new()),
+            false => Tools::standard(),
+        }
+    }
+
     /// Resolves the policy: the file, then the flags, then the working
     /// directory as the base every relative path is taken against.
     ///
@@ -2212,10 +2231,7 @@ impl SandboxArgs {
         };
 
         Ok(Agency::new(
-            std::sync::Arc::new(match self.no_tools {
-                true => Tools::new(Vec::new()),
-                false => Tools::standard(),
-            }),
+            std::sync::Arc::new(self.tools()),
             std::sync::Arc::new(sandbox),
             agent_core::agent::Limits::default()
                 .with_max_steps(self.max_tool_steps.unwrap_or(DEFAULT_MAX_STEPS))
@@ -3672,6 +3688,8 @@ pub async fn run() -> Result<()> {
         prune_results,
         fold_behind,
         system_file,
+        describe_tools,
+        remind_repeats,
         temperature,
         seed,
         map_tokens,
@@ -3688,8 +3706,29 @@ pub async fn run() -> Result<()> {
     };
 
     // First, so a wrong path costs nothing: no engine started, no model loaded.
-    let system = system_file.as_deref().map(system_from).transpose()?;
-    let agency = sandbox_args.resolve().await?;
+    let arm = agent_core::record::Arm {
+        system: system_file.as_deref().map(text_from).transpose()?,
+        descriptions: describe_tools
+            .iter()
+            .map(|spec| {
+                let (name, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("--describe-tool {spec}: want NAME=PATH"))?;
+                Ok((name.to_string(), text_from(path.as_ref())?))
+            })
+            .collect::<Result<_>>()?,
+        remind_repeats,
+    };
+    let tools = arm
+        .descriptions
+        .iter()
+        .try_fold(sandbox_args.tools(), |tools, (name, text)| {
+            tools.describe(name, text.as_str())
+        })
+        .map_err(anyhow::Error::msg)?;
+    let mut agency = sandbox_args.resolve().await?;
+    agency.tools = std::sync::Arc::new(tools);
+    agency.limits = agency.limits.reminding_repeats(arm.remind_repeats);
 
     // One prompt, or a file of them: a script is what makes a multi-turn run
     // repeatable, and a baseline that cannot be re-run is not a baseline.
@@ -3766,7 +3805,7 @@ pub async fn run() -> Result<()> {
                 // `RECORD/2026-09-22.an-authority-a-model-is-told.completed.md`.
                 &crate::provider::AuthorityNotes::default(),
                 resolved.tool_calls,
-                system.as_deref(),
+                &arm,
                 started_at,
             )
             .await?,
@@ -3800,7 +3839,7 @@ pub async fn run() -> Result<()> {
     let tool_calls = resolved.tool_calls;
     let mut context = agency
         .with_tools(
-            AgentContext::new(system.as_deref().unwrap_or(SYSTEM)),
+            AgentContext::new(arm.system.as_deref().unwrap_or(SYSTEM)),
             tool_calls,
         )
         .with_map(map.render());

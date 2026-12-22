@@ -2579,9 +2579,11 @@ up): `repeat`, `prune` and `results`, beside `eviction` and
 with the same `None` semantics — a stream written before format 11 does not say, and every one of
 those ran under the defaults without recording that it did.
 `--system-file PATH` sends a file's text in place of luu's one-line system text, for a run that
-compares one sentence with none; the header carries that text whole (`system`, `record::FORMAT` 30)
-and its absence means luu's own. The candidates are in `scripts/tasks/system/`, none of them
-measured yet. See
+compares one sentence with none; `--describe-tool NAME=PATH` does the same for a tool's description,
+and `--remind-repeats` adds a line to the result of a call that repeats the one before it and got the
+same result. The header carries what a run changed, texts whole (`arm`, `record::FORMAT` 30), and its
+absence means a plain run. `chat` only, all off by default, none of them measured yet; the candidates
+are in `scripts/tasks/system/` and `scripts/tasks/tools/`. See
 [`RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`](RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md).
 `scripts/tasks/steady-state.txt` is twenty turns of uniform size, long enough to show what a
 policy does *after* the first eviction, which is where they stop agreeing. Note that the **mock backend

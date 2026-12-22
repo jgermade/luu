@@ -168,6 +168,27 @@ impl ToolOutcome {
         }
     }
 
+    /// Whether `other` told the model the same thing. The clock on a command is
+    /// left out: it differs every time and the model never sees it.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.output == other.output
+            && self.error == other.error
+            && self.verdict.allowed == other.verdict.allowed
+    }
+
+    /// Adds the line an identical call earns: `times` in a row, this one
+    /// counted. In the output, so what the model read is what the history
+    /// resends, the recording keeps and the page shows.
+    pub fn remind(&mut self, name: &str, times: u32) {
+        if !self.output.is_empty() && !self.output.ends_with('\n') {
+            self.output.push('\n');
+        }
+        self.output.push_str(&format!(
+            "[{name}] the same call and the same result, {times} times in a row: \
+             do something else, or answer"
+        ));
+    }
+
     /// How the result is rendered back into the conversation.
     ///
     /// Plain text and not JSON: a 7B pays for every token of a wrapper it did
@@ -291,6 +312,9 @@ pub trait Tool: Send + Sync {
 /// The tool set, and its rendering into the stable prefix.
 pub struct Tools {
     tools: Vec<Box<dyn Tool>>,
+    /// Descriptions sent in place of a tool's own, by tool. Empty but for a
+    /// run comparing two wordings: see [`Self::describe`].
+    described: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Tools {
@@ -304,7 +328,32 @@ impl Tools {
     /// prefix and the declaration order of a `vec!` is not a contract.
     pub fn new(mut tools: Vec<Box<dyn Tool>>) -> Self {
         tools.sort_by_key(|tool| tool.name());
-        Self { tools }
+        Self {
+            tools,
+            described: Default::default(),
+        }
+    }
+
+    /// Sends `text` as `name`'s description in place of its own, in both
+    /// transports. Refused for a tool that is not in the set: a run under a
+    /// misspelt name would be the plain one, called something else.
+    pub fn describe(mut self, name: &str, text: impl Into<String>) -> Result<Self, String> {
+        if self.get(name).is_none() {
+            return Err(format!(
+                "there is no tool called `{name}` to describe; the tools are {}",
+                self.names().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        self.described.insert(name.to_string(), text.into());
+        Ok(self)
+    }
+
+    /// What this run says `tool` does.
+    fn described<'a>(&'a self, tool: &'a dyn Tool) -> &'a str {
+        match self.described.get(tool.name()) {
+            Some(text) => text,
+            None => tool.description(),
+        }
     }
 
     pub fn standard() -> Self {
@@ -341,7 +390,7 @@ impl Tools {
             .iter()
             .map(|tool| crate::backend::ToolSpec {
                 name: tool.name().to_string(),
-                description: tool.description().to_string(),
+                description: self.described(tool.as_ref()).to_string(),
                 parameters: tool.parameters(),
             })
             .collect()
@@ -370,7 +419,7 @@ impl Tools {
             text.push_str(&format!(
                 "\n{} — {}\n{}\n",
                 tool.name(),
-                tool.description(),
+                self.described(tool.as_ref()),
                 serde_json::to_string(&tool.parameters())
                     .expect("a schema built from json! always serializes"),
             ));
@@ -845,6 +894,40 @@ mod tests {
             ["read_file", "list_dir", "run_command"],
             "the fence is third, not first"
         );
+    }
+
+    #[test]
+    fn two_results_say_the_same_when_the_model_reads_the_same() {
+        let ok = |output: &str| {
+            ToolOutcome::ok(
+                Verdict::allow("a rule", crate::sandbox::Applied::Process),
+                output,
+            )
+        };
+        assert!(ok("a").says_the_same(&ok("a")));
+        assert!(!ok("a").says_the_same(&ok("b")), "it changed");
+        let failed = ToolOutcome::failed(
+            Verdict::allow("a rule", crate::sandbox::Applied::Process),
+            "exited with 1",
+        );
+        assert!(!ok("").says_the_same(&failed));
+    }
+
+    /// Both transports, because each renders the descriptions on its own.
+    #[test]
+    fn a_described_tool_is_sent_under_that_description_and_no_other_is_touched() {
+        let plain = Tools::standard();
+        let own = plain.get("read_file").unwrap().description();
+        let told = Tools::standard().describe("read_file", "Look.").unwrap();
+        assert_eq!(
+            told.definitions(),
+            plain.definitions().replace(own, "Look.")
+        );
+        assert_eq!(
+            told.native_definitions(),
+            plain.native_definitions().replace(own, "Look.")
+        );
+        assert!(Tools::standard().describe("read_fil", "Look.").is_err());
     }
 
     #[test]

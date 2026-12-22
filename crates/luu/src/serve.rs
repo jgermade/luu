@@ -1215,7 +1215,7 @@ impl App {
                     Some(agency.posture(agency.composed().map(|composed| composed.name.clone()))),
                     &authority,
                     provider.tool_calls,
-                    None,
+                    &record::Arm::default(),
                     started_at,
                 )
                 .await?,

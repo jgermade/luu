@@ -199,6 +199,11 @@ pub struct Limits {
     /// loop is above both. See
     /// `RECORD/2026-09-05.a-clock-where-there-is-no-seam.completed.md`.
     pub tool_timeout: Duration,
+    /// Say so to the model when a call repeats the one before it and got the
+    /// same result ([`ToolOutcome::remind`]). A line in the result, never a
+    /// refusal, and it costs nothing until it fires. Off until measured: see
+    /// `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
+    pub remind_repeats: bool,
 }
 
 impl Default for Limits {
@@ -206,6 +211,7 @@ impl Default for Limits {
         Self {
             max_steps: DEFAULT_MAX_STEPS,
             tool_timeout: Duration::from_millis(crate::worker::runtime::DEFAULT_TIMEOUT_MS),
+            remind_repeats: false,
         }
     }
 }
@@ -218,6 +224,11 @@ impl Limits {
 
     pub fn with_tool_timeout(mut self, timeout: Duration) -> Self {
         self.tool_timeout = timeout;
+        self
+    }
+
+    pub fn reminding_repeats(mut self, remind: bool) -> Self {
+        self.remind_repeats = remind;
         self
     }
 
@@ -304,6 +315,9 @@ pub async fn run_agent_turn(
     // A person answered *stop*: the turn ends on `tool_limit`, as one with
     // nobody to ask always has.
     let mut stopped = false;
+    // The last call, what it said before any reminder, and how many times in a
+    // row that has now happened.
+    let mut last: Option<(ToolCall, ToolOutcome, u32)> = None;
 
     // Every round ends by returning, or on the budget: with nobody to ask once
     // it is spent, and with somebody once they say *stop*. Each round runs at
@@ -633,6 +647,23 @@ pub async fn run_agent_turn(
                             error: None,
                         };
                     }
+                }
+            }
+
+            // Both have to match. A command run twice to watch something change
+            // did change if its output did, and is left alone.
+            if limits.remind_repeats {
+                let times = match &last {
+                    Some((before, said, times))
+                        if *before == call && said.says_the_same(&result) =>
+                    {
+                        times + 1
+                    }
+                    _ => 1,
+                };
+                last = Some((call.clone(), result.clone(), times));
+                if times > 1 {
+                    result.remind(&call.name, times);
                 }
             }
 

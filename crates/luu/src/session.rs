@@ -25,20 +25,21 @@ use tokio::sync::mpsc;
 /// miss on every call, and nothing fails to tell you.
 pub const SYSTEM: &str = "You are luu, a concise local coding agent.";
 
-/// The text `--system-file` names, in place of [`SYSTEM`] for one run.
+/// The text a file holds, for `--system-file` in place of [`SYSTEM`] and for
+/// `--describe-tool` in place of a tool's own description.
 ///
 /// Trimmed, because a file ends in a newline and [`SYSTEM`] does not: two arms
 /// meant to differ by a sentence should not also differ by a blank line. An
-/// empty one is refused, since a run without a system text is not what a wrong
-/// path should quietly become. See
+/// empty one is refused, since a run without the text is not what a wrong path
+/// should quietly become. See
 /// `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
-pub fn system_from(path: &Path) -> Result<String> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("reading the system text {}", path.display()))?;
+pub fn text_from(path: &Path) -> Result<String> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let text = text.trim();
     anyhow::ensure!(
         !text.is_empty(),
-        "{} is empty: a run needs a system text",
+        "{} is empty: there is no text to send",
         path.display()
     );
     Ok(text.to_string())
@@ -597,7 +598,7 @@ pub fn header(
         authority_plan: authority.plan_note().map(Box::new),
         tool_calls: tool_calls.native().then(|| tool_calls.as_str().to_string()),
         // Only `luu chat` can be given another; [`Recorder::create`] says so.
-        system: None,
+        arm: None,
         started_at,
     }
 }
@@ -648,8 +649,8 @@ impl Recorder {
         posture: Option<record::Posture>,
         authority: &crate::provider::AuthorityNotes,
         tool_calls: crate::provider::ToolCalls,
-        // What `--system-file` put in place of [`SYSTEM`], and `None` without it.
-        replaced: Option<&str>,
+        // What `luu chat` changed for a comparison; nothing, for `serve`.
+        changed: &record::Arm,
         started_at: u64,
     ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -665,8 +666,10 @@ impl Recorder {
         let mut header = header(
             backend, model, budget, counter, posture, authority, tool_calls, started_at,
         );
-        if let RecordLine::Header { system, .. } = &mut header {
-            *system = replaced.map(str::to_string);
+        if let RecordLine::Header { arm, .. } = &mut header
+            && *changed != record::Arm::default()
+        {
+            *arm = Some(Box::new(changed.clone()));
         }
         file.write_all(format!("{}\n", serde_json::to_string(&header)?).as_bytes())
             .await?;
