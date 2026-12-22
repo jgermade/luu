@@ -6,7 +6,7 @@
 //! It was `[host.<name>]`'s module: another `luu serve` reached by URL and a
 //! token in a file. That table was removed on 2026-11-09, once a link by key
 //! did everything it did; see
-//! `RECORD/2026-11-09.five-decisions.WIP.md` §72(c). What is left here is what
+//! `RECORD/2026-11-09.five-decisions.completed.md` §72(c). What is left here is what
 //! both ever shared.
 
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket};

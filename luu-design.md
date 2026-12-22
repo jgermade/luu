@@ -241,6 +241,13 @@ with the longest path that covers it, or a note that a program in neither zone i
 shows the three lists zone by zone and what a draft does without asking. It reads `/api/settings`' `lists` (`policies::ListsView`: the
 environment's lists as written, or a policy file's grants as `allow`) and the calls and answers
 the page already holds; it edits nothing — that is Settings'.
+**A call a list refused carries the way to change it** (since 2026-12-22): *Add to the policy*,
+or *Lift it in the policy* for a program the list denies, on the call's card and on the followed
+row in Permissions. It opens Settings → Policies with the change in its draft, unsaved, on the
+list the session copied — a new list where there is none. Only where a list is the reason: not on
+a person's no, a program the plan left out, a write inside the folder or a kernel that cannot hold
+the child (`web/helpers/policy-fix.js`). The next session gets it; this one keeps its copy. See
+[`RECORD/2026-12-22.add-to-the-policy.completed.md`](RECORD/2026-12-22.add-to-the-policy.completed.md).
 
 It is only as strong as `enforcement`: under `best-effort` there is no Landlock,
 so a subprocess started by a draft turn can write anyway — true of every path
@@ -3208,7 +3215,7 @@ must be this server: off loopback, this server's token would carry what the
 link lets this machine do. **`[host.<name>]`** — a URL and a bearer token in a
 file, the first way this was built — **was removed on 2026-11-09**, with no
 compatibility: a link by key did everything it did
-([`RECORD/2026-11-09.five-decisions.WIP.md`](RECORD/2026-11-09.five-decisions.WIP.md) §72(c)). The project
+([`RECORD/2026-11-09.five-decisions.completed.md`](RECORD/2026-11-09.five-decisions.completed.md) §72(c)). The project
 modal behind the inspector's foot is host, then folder, and *Use this folder*
 keeps the session on screen — or, on another host, loads that host's page and
 the session it has. Where a session runs and what it sends to are the sessions

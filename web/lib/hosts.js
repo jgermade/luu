@@ -9,7 +9,7 @@
 /// linked by key), and asking a host that is not the one on screen, which the
 /// project modal does before going there. See
 /// `RECORD/2026-10-02.a-project-is-a-host-a-folder-and-a-session.completed.md`;
-/// `[host.*]` is gone since `RECORD/2026-11-09.five-decisions.WIP.md`.
+/// `[host.*]` is gone since `RECORD/2026-11-09.five-decisions.completed.md`.
 
 import { apiHeaders } from "./store.js"
 

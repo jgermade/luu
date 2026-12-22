@@ -12,11 +12,13 @@
   // `grouped` — drawn as one row of a run of calls (`tool-group.html`),
   // which is the box, rather than as a box of its own.
 
-  const [Scrollable, Checkbox, { answerCall }, { readLines }] = await C79.importAll([
+  const [Scrollable, Checkbox, { answerCall, state }, { readLines }, { policyFix }, { openSettingsAt }] = await C79.importAll([
     "@web/theme/default/components/scrollable.html",
     "@web/theme/default/components/checkbox.html",
     "@web/lib/store.js",
     "@web/helpers/calls.js",
+    "@web/helpers/policy-fix.js",
+    "@web/lib/ui.js",
   ])
 
   let open = false
@@ -92,6 +94,9 @@
                   ? { word: call.asked ? "allowed in this project" : "allowed in this project, earlier", kind: "ok" }
                   : { word: call.asked ? "allowed once" : "done", kind: "ok" }
   $: took = call?.duration_ms != null ? `${call.duration_ms} ms` : ""
+  // Refused by a list: the way to change it, outside the conversation. Never
+  // on a person's own no, nor where a list is not the reason. Row 51.
+  $: fix = policyFix(call, state.settings?.lists, state.settings?.base)
   // **Collapsed until clicked**: the head line and nothing under it. What
   // came back used to show its first three lines under the card, and a run
   // of calls read as a wall of directory listings; what a call did is its
@@ -146,6 +151,11 @@
       <span class="dim">— {{ call.verdict.rule }}</span>
     </div>
     <div :if="call?.error" class="line bad">{{ call.error }}</div>
+    <div :if="fix" class="answers">
+      <button type="button" class="fix" title="Opens Settings → Policies with it filled in; nothing is written until you save"
+              @click="openSettingsAt('policies', fix)">{{ fix.op === "drop" ? "Lift it in the policy" : "Add to the policy" }}</button>
+      <span class="dim">{{ fix.op === "drop" ? "The session's shell list denies it." : "No list of the session allows it." }}</span>
+    </div>
     <div class="label">arguments</div>
     <div class="out"><Scrollable :y="true" frame="well" background="var(--luu-bg, #f4f5f8)" max="16rem"><pre>{{ pretty }}</pre></Scrollable></div>
     <div :if="call?.command?.stderr" class="label">stderr</div>

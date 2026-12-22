@@ -380,7 +380,7 @@ pub fn could_be_read_again(tool: &str) -> bool {
 /// What the open job's oldest turns become once pruning has not made the
 /// window fit: the fourth rung, between [`Results`] and eviction.
 ///
-/// Decided in `RECORD/2026-11-09.five-decisions.WIP.md` §21 and built in
+/// Decided in `RECORD/2026-11-09.five-decisions.completed.md` §21 and built in
 /// `RECORD/2026-11-09.fold-behind.completed.md`: an evicted turn leaves no
 /// trace in the prompt, and a turn folded behind leaves its evidence — what it
 /// read and what its tools reported, written from its own steps the way a

@@ -61,7 +61,7 @@ pub enum Answer {
     /// Yes to this call, and to every one like it in this project's drafts —
     /// every session in its folder — until it is taken back. Written where a
     /// person reads it, by the asker. See
-    /// `RECORD/2026-11-09.five-decisions.WIP.md` §52.
+    /// `RECORD/2026-11-09.five-decisions.completed.md` §52.
     Project,
 }
 
