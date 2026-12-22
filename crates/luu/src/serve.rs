@@ -1516,6 +1516,16 @@ impl App {
             .collect()
     }
 
+    /// Adds `live` to the map under `id`, and leaves the current one current.
+    fn make_live(&self, id: &str, live: Arc<LiveSession>) {
+        live.touch();
+        self.lives
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map
+            .insert(id.to_string(), live);
+    }
+
     /// Makes `live` the current session, adding it to the map under `id` when
     /// it is not there, and tells the sockets that follow the current one.
     fn make_current(&self, id: &str, live: Arc<LiveSession>) {
@@ -11499,6 +11509,10 @@ struct NewSession {
     /// Never above it. See `RECORD/2026-10-30.sessions-side-by-side.completed.md` §5.
     #[serde(default)]
     folder: Option<String>,
+    /// Live, and not made the current one: whoever asks names it on its own
+    /// socket, and the page stays on the session it shows. `luu code`'s.
+    #[serde(default)]
+    beside: bool,
 }
 
 /// Which list of each axis, by name; an absent one is the environment's, or
@@ -12386,7 +12400,10 @@ async fn new_session(
         session: Some(new_id),
     };
     app.publish(&live, Event::Protocol(hello)).await;
-    app.make_current(&summary.id, live.clone());
+    match asked.beside {
+        true => app.make_live(&summary.id, live.clone()),
+        false => app.make_current(&summary.id, live.clone()),
+    }
 
     Ok(summary)
 }

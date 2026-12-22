@@ -101,6 +101,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets     # CI runs this with RUSTFLAGS=-D warnings
 cargo fmt --all --check
 
+cargo run --bin luu -- code                           # a conversation in this terminal, asking what it may do
 cargo run --bin luu -- chat "hola"                    # one turn, mock backend, to stdout
 cargo run --bin luu -- chat "hola" --backend ollama   # against a local Ollama
 # and against anything OpenAI-compatible: llama-server, vLLM, LM Studio, a

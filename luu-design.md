@@ -12,7 +12,7 @@ directory per revision; nothing there is an answer to what this file answers. Se
 - **Optimize the context window** for local models (7B–32B, 8K–32K context) — the key differentiator vs. existing solutions that don't do this well.
 - **Constrain resource access**: configurable folders and commands the agent can reach, checked in our own code *and* held by the kernel (Landlock + seccomp) for anything that runs as a subprocess.
 - **Container mode**: option to run inside a container to isolate system access.
-- **CLI mode**: direct terminal usage.
+- **CLI mode**: direct terminal usage — `luu code` to talk, `luu chat` for one prompt or a script.
 - **No editor integration in the MVP** (since 2026-10-30): the VS Code extension and
   `luu stdio`, its only consumer, are retired. One that comes back talks to `luu serve`
   over its WebSocket, as the page does. See [`RECORD/2026-10-30.no-editor-in-the-mvp.completed.md`](RECORD/2026-10-30.no-editor-in-the-mvp.completed.md).
@@ -1269,6 +1269,23 @@ which live session it speaks for (`/ws?session=<id>`, since 2026-10-30), and whi
 `serve` works in. See
 [`RECORD/2026-10-30.no-editor-in-the-mvp.completed.md`](RECORD/2026-10-30.no-editor-in-the-mvp.completed.md), and for how it was, [`RECORD/2026-09-04.protocol-over-stdio.completed.md`](RECORD/2026-09-04.protocol-over-stdio.completed.md)
 and [`RECORD/2026-09-04.vscode-extension.completed.md`](RECORD/2026-09-04.vscode-extension.completed.md).
+
+## `luu code`: the conversation in a terminal
+
+A second client of `luu serve`, in `crates/luu/src/code/`: a prompt, the lines a turn makes, and the
+three questions it asks (a held call, a plan, the step limit). It prints to the terminal's own
+scrollback and redraws only the last rows. The agent, the gate and the sessions are the server's, so
+a session begun here is in the page's history.
+
+It uses the `luu serve` on `127.0.0.1:7878` (or `--url`) when that one's root holds the current
+folder, starting its session `beside` the current one so an open page does not move; otherwise it
+starts its own, a child on a free loopback port that ends when its stdin does. A second server beside
+a running one would load a local model twice.
+
+It matches on every `ServerMessage` with no wildcard: a message nobody drew does not compile. A key
+answers a question only 400 ms after it appeared and after the last key, and what a model or a file
+wrote is printed with its control characters shown and not obeyed. See
+[`RECORD/2026-12-22.luu-code.WIP.md`](RECORD/2026-12-22.luu-code.WIP.md).
 
 ## Debug web client (agent protocol)
 

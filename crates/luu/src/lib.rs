@@ -35,6 +35,7 @@ use anyhow::{Context, Result};
 
 pub mod auth;
 pub mod brands;
+pub mod code;
 pub mod config;
 pub mod engines;
 pub mod export;
@@ -192,6 +193,27 @@ enum Command {
         /// The user database. Defaults to `auth.db` in the state directory.
         #[arg(long, global = true, value_name = "PATH", env = "LUU_AUTH_DB")]
         auth_db: Option<std::path::PathBuf>,
+    },
+
+    /// Talk to a model about the folder you are in, in this terminal.
+    ///
+    /// The same agent as the page: what a session may not do is asked here. It
+    /// uses the `luu serve` running on this machine when that one's folder
+    /// holds this one, and starts one of its own, which ends with it,
+    /// otherwise. See `RECORD/2026-12-22.luu-code.WIP.md`.
+    Code {
+        /// The `luu serve` to use, and no other: `http://127.0.0.1:7878`.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+
+        /// A destination named in `config.toml`, as `[provider.<name>]`. The
+        /// default one when it is not given.
+        #[arg(long, short, value_name = "NAME")]
+        provider: Option<String>,
+
+        /// The model, over the provider's own.
+        #[arg(long, short)]
+        model: Option<String>,
     },
 
     /// Who may log in to a public `serve`: `auth.db` in the state directory.
@@ -366,6 +388,11 @@ enum Command {
         /// `LUU_LOG` (`LUU_LOG=debug`). See `crate::log`.
         #[arg(long)]
         no_log: bool,
+
+        /// Stop when stdin ends, and read no `[server]`: `luu code`'s own
+        /// server, which has to go when the terminal does.
+        #[arg(long, hide = true)]
+        until_stdin_closes: bool,
 
         /// A destination named in the state directory's `config.toml`, as
         /// `[provider.<name>]`: the backend, the URL, the model and the key
@@ -1219,6 +1246,21 @@ fn answer(
         ("", None) => anyhow::bail!("{flag} is needed, and nothing was typed"),
         (typed, _) => Ok(typed.to_string()),
     }
+}
+
+/// Asks this process to stop, the way a person's `kill` does, once its stdin
+/// ends: whoever held the other end is gone, however it went.
+fn stop_when_stdin_closes() {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        // SAFETY: a signal to this very process, which has a handler for it.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGTERM);
+        }
+        #[cfg(not(unix))]
+        std::process::exit(0);
+    });
 }
 
 /// `text` as a QR code, two modules a character with half blocks, in black
@@ -3255,6 +3297,20 @@ pub async fn run() -> Result<()> {
     // Before everything else, and reading no policy file: the worker is handed
     // its sandbox with every call, because the paths a host resolved are not
     // the paths this side has.
+    if let Command::Code {
+        url,
+        provider,
+        model,
+    } = command
+    {
+        return code::run(code::Options {
+            url,
+            provider,
+            model,
+        })
+        .await;
+    }
+
     if let Command::Worker { commands } = &command {
         return serve_stdio(
             std::sync::Arc::new(Tools::standard()),
@@ -3410,6 +3466,7 @@ pub async fn run() -> Result<()> {
         store,
         no_store,
         no_log,
+        until_stdin_closes,
         sandbox_args,
         provider,
         backend,
@@ -3516,6 +3573,13 @@ pub async fn run() -> Result<()> {
                 Default::default(),
                 Default::default(),
             ),
+        };
+        let server = match until_stdin_closes {
+            true => {
+                stop_when_stdin_closes();
+                Default::default()
+            }
+            false => server,
         };
         // `[server]`, under the flags and the `LUU_*` variables. A file that
         // did not load says nothing here, and the address decides as it

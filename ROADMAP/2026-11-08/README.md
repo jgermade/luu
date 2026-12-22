@@ -170,6 +170,7 @@ in *italics* are in
 | 53 | **A yes that needs a signature** where `[approvals] required = true` | row 16 | [`a-refused-write-asks`](../../RECORD/2026-10-02.a-refused-write-asks.completed.md) §Still open |
 | ~~54~~ | ~~**The `--allow-*` flags add a second rule for a path, and the first answers**~~ *Done 2026-11-09*, in `Sandbox::new` rather than the flags: one root per path, the greater access. A plan with a file in both `files` and `writes` was read-only by the same defect — [`one-rule-per-path`](../../RECORD/2026-11-09.one-rule-per-path.completed.md) | ~~nothing~~ | *step 2a, built* |
 | 55 | **More than one call in a reply: the count.** Built 2026-10-25. What is left is the grounded scripts under `--tool-calls native`, with tool cards per step | the count | [`more-than-one-call-in-a-reply`](../../RECORD/2026-10-25.more-than-one-call-in-a-reply.completed.md) |
+| 82 | **Git as a tool that runs on the host**, so a container needs no credentials: read, commit, then push. First, `.git` read-only for whatever the model runs, or a planted hook runs on the host | a decision: with push or without, at first | [`git-from-the-host`](../../RECORD/2026-12-22.git-from-the-host.WIP.md) |
 | 76 | **Where `env` and `limits` live once no file carries them.** A session made from lists has had the default limits and no `env` since 2026-10-23; since 2026-11-10 that is every session of `serve`, a deployment's first one included, which had `TMPDIR` and `CARGO_HOME` from `deploy/luu.toml`. A fourth table, or keys of `[image.*]` | a design argument | [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md) §Still open |
 
 **Section F — the public luu, what is still owed.** Sections F to I of the last
@@ -189,7 +190,7 @@ leftover, and it says which row it comes from.
 
 | # | Item | Blocked on | Argued in |
 | --- | --- | --- | --- |
-| 81 | **`luu code`**: the conversation in a terminal, as a client of `luu serve` that starts one when there is none. Three steps: the conversation and its held calls; plans, limits and sessions; Markdown, diffs and `@file` | a decision: scrollback or the whole screen | [`luu-code`](../../RECORD/2026-12-22.luu-code.WIP.md) |
+| 81 | **`luu code`**: the conversation in a terminal, as a client of `luu serve` that starts one when there is none. ~~The conversation and its questions~~ *Built 2026-12-22*. Left: sessions and models (`/new`, `/resume`, `/model`), a server with a token; then Markdown, diffs and `@file` | nothing | [`luu-code`](../../RECORD/2026-12-22.luu-code.WIP.md) |
 
 ~~**Asked and not answered**: what the person saw of the phone's three slides,
 and whether held sideways~~. *Answered 2026-11-08*: always vertical. A phone
