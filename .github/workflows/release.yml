@@ -4,10 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Which part of the version to raise.
+        description: Which part of the version to raise. `none` picks up the version already tagged.
         type: choice
-        options: [patch, minor, major]
+        options: [patch, minor, major, none]
         default: patch
+      linux-x86_64:
+        description: Build Linux x86_64 (the images need both Linux builds)
+        type: boolean
+        default: true
+      linux-arm64:
+        description: Build Linux arm64 (the images need both Linux builds)
+        type: boolean
+        default: true
+      macos-arm64:
+        description: Build macOS Apple Silicon
+        type: boolean
+        default: true
+      macos-intel:
+        description: Build macOS Intel
+        type: boolean
+        default: true
       dry-run:
         description: Build and bump nothing — just check the release would work.
         type: boolean
@@ -29,17 +45,70 @@ jobs:
       version: ${{ steps.bump.outputs.version }}
       tag: ${{ steps.bump.outputs.tag }}
       sha: ${{ steps.bump.outputs.sha }}
+      targets: ${{ steps.pick.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
 
+      # Before the version moves: a release with nothing in it is refused while
+      # refusing it still costs nothing.
+      - name: The binaries asked for
+        id: pick
+        env:
+          LINUX_X86_64: ${{ inputs.linux-x86_64 }}
+          LINUX_ARM64: ${{ inputs.linux-arm64 }}
+          MACOS_ARM64: ${{ inputs.macos-arm64 }}
+          MACOS_INTEL: ${{ inputs.macos-intel }}
+        run: |
+          set -euo pipefail
+          targets=""
+          [ "$LINUX_X86_64" != true ] || targets="$targets x86_64-unknown-linux-gnu"
+          [ "$LINUX_ARM64" != true ] || targets="$targets aarch64-unknown-linux-gnu"
+          [ "$MACOS_ARM64" != true ] || targets="$targets aarch64-apple-darwin"
+          [ "$MACOS_INTEL" != true ] || targets="$targets x86_64-apple-darwin"
+          targets=${targets# }
+          if [ -z "$targets" ]; then
+            echo "::error::no binary is ticked, so there is nothing to release"
+            exit 1
+          fi
+          echo "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
       - name: Raise the version
         id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ steps.pick.outputs.targets }}
         run: |
           set -euo pipefail
           current=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+
+          # The version an earlier run tagged and did not finish, or finished
+          # without every binary: its tag is what gets built, not `main`.
+          if [ "${{ inputs.bump }}" = none ]; then
+            if ! sha=$(git rev-parse -q --verify "refs/tags/v$current^{commit}"); then
+              echo "::error::v$current has no tag to pick up: raise the version instead"
+              exit 1
+            fi
+            # A published binary is never replaced: people hold its checksum.
+            published=$(gh release view "v$current" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            for target in $TARGETS; do
+              if grep -qxF "luu-$target.tar.gz" <<< "$published"; then
+                echo "::error::v$current already has $target: untick it"
+                exit 1
+              fi
+            done
+            echo "picking up v$current at $sha"
+            {
+              echo "version=$current"
+              echo "tag=v$current"
+              echo "sha=$sha"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           IFS=. read -r major minor patch <<< "$current"
 
           case "${{ inputs.bump }}" in
@@ -85,38 +154,66 @@ jobs:
       # a reusable workflow otherwise checks out the caller's ref.
       ref: ${{ needs.version.outputs.sha }}
       pages: true
+      targets: ${{ needs.version.outputs.targets }}
 
   publish:
     needs: [version, build]
     if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.release.outputs.images }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: luu-*
           path: dist
           merge-multiple: true
-      - name: Create the release
+      - name: Create the release, or add to it
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
+          TARGETS: ${{ needs.version.outputs.targets }}
         run: |
           set -euo pipefail
           # What `pages/setup.sh` checks a download against before it
           # installs it.
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
-          gh release create "${{ needs.version.outputs.tag }}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "${{ needs.version.outputs.sha }}" \
-            --title "${{ needs.version.outputs.tag }}" \
-            --generate-notes \
-            dist/*.tar.gz dist/SHA256SUMS
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output published
+            cat published >> dist/SHA256SUMS
+            # The archives first: a list naming a file that is not there yet
+            # would fail whoever installs in between.
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/*.tar.gz
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" \
+              --title "$TAG" \
+              --generate-notes \
+              dist/*.tar.gz dist/SHA256SUMS
+          fi
+          cat dist/SHA256SUMS
+
+          # Both images are built for both Linuxes, from the release: they wait
+          # for the second one, and a macOS build added later is nothing to them.
+          images=false
+          if [[ "$TARGETS" == *linux* ]] &&
+            grep -q x86_64-unknown-linux-gnu dist/SHA256SUMS &&
+            grep -q aarch64-unknown-linux-gnu dist/SHA256SUMS; then
+            images=true
+          fi
+          [ "$images" = true ] || echo "::notice::the images and the chart are not published by this run"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   # The images and the chart, from the release just published: both images
   # take its Linux binaries rather than compiling them again, so they cannot
   # come before it. See RECORD/2026-10-30.three-ways-in.WIP.md.
   images:
     needs: [version, publish]
-    if: ${{ !inputs.dry-run }}
+    if: ${{ !inputs.dry-run && needs.publish.outputs.images == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

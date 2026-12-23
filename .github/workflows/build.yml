@@ -13,6 +13,10 @@ on:
         description: Assemble and upload the GitHub Pages artifact.
         type: boolean
         default: false
+      targets:
+        description: The binaries to build, as target triples with spaces between. Empty builds all of them.
+        type: string
+        default: ""
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
@@ -122,21 +126,40 @@ jobs:
   # was linked against or newer: built on 24.04 it wants 2.39 and will not start
   # on Debian 12 or Ubuntu 22.04. Intel macOS is cross-built on Apple Silicon,
   # so its runner cannot execute it and the installer check skips it.
+  #
+  # A job of its own because a matrix cannot be filtered in an expression: a
+  # release names the ones it wants, and a push builds all four.
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          WANTED: ${{ inputs.targets }}
+          ALL: |
+            [
+              {"os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"},
+              {"os": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu"},
+              {"os": "macos-latest", "target": "aarch64-apple-darwin"},
+              {"os": "macos-latest", "target": "x86_64-apple-darwin", "cross": true}
+            ]
+        run: |
+          set -euo pipefail
+          include=$(jq -c --arg wanted "$WANTED" '
+            ($wanted | split(" ") | map(select(. != ""))) as $w
+            | ($w - map(.target)) as $unknown
+            | if $unknown != [] then error("no such target: \($unknown | join(", "))") else . end
+            | map(select($w == [] or (.target | IN($w[]))))' <<< "$ALL")
+          echo "$include"
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+
   binary:
-    needs: test
+    needs: [test, targets]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            cross: true
+        include: ${{ fromJSON(needs.targets.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
