@@ -717,6 +717,21 @@ raises the workspace version, tags it, calls `build.yml` at the new commit, publ
 the release with a `SHA256SUMS` beside the archives and deploys Pages. It has a
 `dry-run` input — use it before the first real release.
 
+Each of the four binaries is a checkbox there, ticked by default. Untick the one
+whose runner GitHub is not giving, and the release goes out without it; add it
+later with `bump: none`, which builds the version already tagged instead of
+raising it, and never replaces a binary already published. `none` also finishes a
+version whose run stopped after the tag. The images wait for both Linux builds:
+
+```sh
+gh workflow run release.yml -f bump=patch -f macos-intel=false   # without it
+gh workflow run release.yml -f bump=none -f linux-x86_64=false \
+  -f linux-arm64=false -f macos-arm64=false                      # and it, later
+```
+
+See
+[`RECORD/2026-12-23.a-release-picks-its-binaries.WIP.md`](RECORD/2026-12-23.a-release-picks-its-binaries.WIP.md).
+
 **Pages is the landing, and the replay is under `demo/`.** `pages/` is served as it
 is at the root — `index.html` and `setup.sh`, the one-line installer
 (`curl -fsSL https://jgermade.github.io/luu/setup.sh | sh`, which asks what to
