@@ -305,11 +305,14 @@ impl Agency {
     /// tests asked for. See
     /// `RECORD/2026-12-22.a-program-through-the-page.WIP.md`.
     pub fn answered(&self) -> Sandbox {
-        let contained = self
-            .worker
+        with_scratch(self.sandbox.as_ref().clone(), self.is_contained())
+    }
+
+    /// Whether its calls run in a container rather than on this machine.
+    pub fn is_contained(&self) -> bool {
+        self.worker
             .as_ref()
-            .is_some_and(|worker| worker.is_contained());
-        with_scratch(self.sandbox.as_ref().clone(), contained)
+            .is_some_and(|worker| worker.is_contained())
     }
 
     /// This posture, as a recording names it — the three facts a reader compares

@@ -17,19 +17,21 @@
 //!   2026-10-23 and to be looked at again.
 //!
 //! Outside the working directory nothing is asked: the folder is the
-//! boundary.
+//! boundary. A command that names one it could not read is not asked either.
 //!
 //! A person answers once, or for the session; for the session a yes runs what
 //! it covers without asking again, and — since protocol 11 — a no refuses it
 //! without asking again, until either is taken back.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_core::agent::{Ceiling, Escalation};
 use agent_core::protocol::{Grant, GrantKind, GrantScope};
-use agent_core::sandbox::{Authority, Enforcement, Sandbox};
+use agent_core::sandbox::{Access, Authority, Enforcement, Sandbox};
+use agent_core::tools::command::find_program;
 use agent_core::tools::{ToolCall, git, writes_one_path};
 
 use crate::policies::Resolved;
@@ -97,6 +99,10 @@ pub struct DraftCeiling {
     /// Inside an approved job, where the plan is what was approved: only what
     /// no plan can say is asked, a fetch and a push.
     in_a_job: bool,
+    /// The `PATH` programs are looked up in where the calls run on this
+    /// machine. `None` in a container, whose programs and folders are not this
+    /// machine's to look up.
+    path: Option<OsString>,
 }
 
 impl DraftCeiling {
@@ -129,7 +135,34 @@ impl DraftCeiling {
             answers,
             project: BTreeSet::new(),
             in_a_job: false,
+            path: None,
         }
+    }
+
+    /// Where the calls run on this machine. Not the default: a container's
+    /// paths looked up here would be the wrong ones, and one that is missing
+    /// here cannot be granted.
+    pub fn on_this_machine(mut self, path: Option<OsString>) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// Whether `call` names a working directory no yes would let it read, so
+    /// that asking would be a question whose answer changes nothing.
+    fn works_out_of_reach(&self, call: &ToolCall) -> bool {
+        self.path.is_some()
+            && call.name == "run_command"
+            && call
+                .arguments
+                .get("cwd")
+                .and_then(|cwd| cwd.as_str())
+                .is_some_and(|cwd| {
+                    !self
+                        .wider
+                        .check_path(Path::new(cwd), Access::Read)
+                        .verdict
+                        .allowed
+                })
     }
 
     /// For a job's turn rather than a draft's.
@@ -176,16 +209,8 @@ impl Ceiling for DraftCeiling {
             }
             GrantKind::Command => {
                 let program = grant.target.as_str();
-                // Denied, or already allowed and refused for something a yes
-                // would not change. Allowed and refused all the same is the
-                // kernel's gap — the one refusal left once the name passes —
-                // which a yes may run past, below.
-                let listed = refused_under
-                    .commands()
-                    .iter()
-                    .any(|allowed| allowed == program);
                 if self.denied_commands.iter().any(|denied| denied == program)
-                    || (listed && refused_under.prepare_command(program).is_ok())
+                    || self.works_out_of_reach(call)
                 {
                     return Escalation::Refused;
                 }
@@ -194,6 +219,36 @@ impl Ceiling for DraftCeiling {
                 let Ok(mut sandbox) = Sandbox::new(&policy, self.wider.base()) else {
                     return Escalation::Refused;
                 };
+                // **A yes to a program is a yes to the file it is.** An
+                // allowed command may execute the system's folders and no
+                // other, so one from a Homebrew in the home, or from nvm, was
+                // asked about and then refused. That one file is added, and
+                // nothing beside it. See
+                // `RECORD/2026-12-23.a-yes-runs-the-program-it-names.completed.md`.
+                let elsewhere = self
+                    .path
+                    .as_deref()
+                    .filter(|_| call.name == "run_command")
+                    .and_then(|path| find_program(program, self.wider.base(), Some(path)))
+                    .filter(|file| !sandbox.check_program(file).verdict.allowed);
+                if let Some(file) = &elsewhere {
+                    policy.allow(file, Access::Execute);
+                    match Sandbox::new(&policy, self.wider.base()) {
+                        Ok(reaching) => sandbox = reaching,
+                        Err(_) => return Escalation::Refused,
+                    }
+                }
+                // Already allowed and refused for something a yes would not
+                // change. Allowed and refused all the same is the
+                // kernel's gap — the one refusal left once the name passes —
+                // which a yes may run past, below — or where it lives, above.
+                let listed = refused_under
+                    .commands()
+                    .iter()
+                    .any(|allowed| allowed == program);
+                if listed && elsewhere.is_none() && refused_under.prepare_command(program).is_ok() {
+                    return Escalation::Refused;
+                }
                 // **A person's yes runs what the kernel here cannot hold.**
                 // Off Linux there is no Landlock and no seccomp, and under
                 // `kernel` every command is refused — so a yes would be a
@@ -311,7 +366,7 @@ fn relative(base: &Path, path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::policies::Zones;
-    use agent_core::sandbox::{Access, PathRule, SandboxPolicy};
+    use agent_core::sandbox::{PathRule, SandboxPolicy};
 
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
         ToolCall {
@@ -515,6 +570,69 @@ mod tests {
             held_here,
             "said where the kernel cannot hold it, and only there"
         );
+    }
+
+    /// A program outside the system's folders, as a Homebrew in the home is.
+    #[test]
+    fn a_yes_reaches_the_file_the_program_is_and_nothing_beside_it() {
+        let bin = scratch("elsewhere-bin");
+        let name = format!("luu-elsewhere-{}", std::process::id());
+        std::fs::write(bin.join(&name), "#!/bin/sh\n").unwrap();
+        std::fs::write(bin.join("beside"), "#!/bin/sh\n").unwrap();
+        let root = scratch("elsewhere");
+        let environment = environment("[shell.s]\nallow = [\"ls\"]\n");
+        let (session, floor) = sandboxes(&root, &environment);
+        let ceiling = |path: Option<OsString>| {
+            DraftCeiling::new(
+                &session,
+                Some(&environment),
+                Answered::default(),
+                Authority::Person(None),
+            )
+            .on_this_machine(path)
+        };
+        let run = call("run_command", serde_json::json!({ "argv": [name.clone()] }));
+        let Escalation::Ask(wider) = ceiling(Some(bin.clone().into())).escalate(&run, &floor)
+        else {
+            panic!("it is asked")
+        };
+        let allowed = |file: &str| wider.check_program(&bin.join(file)).verdict.allowed;
+        assert!(allowed(&name), "a yes runs the file it named");
+        assert!(!allowed("beside"), "and nothing beside it");
+        // In a container that file is not this machine's to grant.
+        let Escalation::Ask(wider) = ceiling(None).escalate(&run, &floor) else {
+            panic!("it is asked")
+        };
+        assert!(!wider.check_program(&bin.join(&name)).verdict.allowed);
+    }
+
+    /// A folder no yes would let it read is refused and not asked about, on
+    /// this machine; one in the project, or a container's own, is asked.
+    #[test]
+    fn a_command_in_a_folder_out_of_reach_is_not_asked() {
+        let away = scratch("away");
+        let root = scratch("cwd");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let environment = environment("[shell.s]\nallow = [\"ls\"]\n");
+        let (session, floor) = sandboxes(&root, &environment);
+        let asked = |cwd: &str, here: bool| {
+            let ceiling = DraftCeiling::new(
+                &session,
+                Some(&environment),
+                Answered::default(),
+                Authority::Person(None),
+            )
+            .on_this_machine(here.then(|| OsString::from("/usr/bin:/bin")));
+            let run = call(
+                "run_command",
+                serde_json::json!({ "argv": ["git"], "cwd": cwd }),
+            );
+            matches!(ceiling.escalate(&run, &floor), Escalation::Ask(_))
+        };
+        let away = away.display().to_string();
+        assert!(asked("sub", true));
+        assert!(!asked(&away, true));
+        assert!(asked(&away, false));
     }
 
     /// Row 52: what this project allows always runs without asking, reported

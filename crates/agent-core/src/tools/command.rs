@@ -17,6 +17,7 @@
 //! asked for the wrapped form sometimes emits the pair *unwrapped*, believing
 //! it already answered. See `RECORD/2026-09-06.a-grammar-for-tool-calls.completed.md`.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -255,10 +256,16 @@ fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
 /// A name with a separator in it is a path and is resolved against the base
 /// like any other argument; a bare name is looked up on `PATH`.
 fn resolve_program(program: &str, base: &Path) -> Option<PathBuf> {
+    find_program(program, base, std::env::var_os("PATH").as_deref())
+}
+
+/// The same, in a `PATH` that is given: what a yes to a program is asked for
+/// before it runs. See `RECORD/2026-12-23.a-yes-runs-the-program-it-names.completed.md`.
+pub fn find_program(program: &str, base: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     if program.contains(std::path::MAIN_SEPARATOR) {
         return base.join(program).canonicalize().ok();
     }
-    std::env::var_os("PATH")?
+    path?
         .to_str()?
         .split(':')
         .filter(|entry| !entry.is_empty())

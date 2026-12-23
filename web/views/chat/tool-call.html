@@ -138,6 +138,8 @@
     <p :if="held.unheld" class="unheld">Nothing on this machine holds it ({{ held.unheld }}):
       allowed, it runs as you, held only by its resource limits.</p>
     <div :if="asksCommand" class="out"><Scrollable :x="true" frame="well" background="var(--luu-bg, #f4f5f8)"><pre>{{ subject }}</pre></Scrollable></div>
+    <!-- The same words are another command in another folder. -->
+    <p :if="asksCommand &amp;&amp; typeof args.cwd === 'string'" class="where">in <code>{{ args.cwd }}</code></p>
     <div :if="writes !== null" class="out"><Scrollable :y="true" frame="well" background="var(--luu-bg, #f4f5f8)" max="16rem"><pre>{{ writes }}</pre></Scrollable></div>
     <div :if="replaces" class="label">replaces</div>
     <div :if="replaces" class="out"><Scrollable :y="true" frame="well" background="var(--luu-bg, #f4f5f8)" max="10rem"><pre class="bad">{{ replaces.old }}</pre></Scrollable></div>
@@ -230,6 +232,7 @@
   .status.ask { color: var(--luu-warn, #b7791f); font-weight: 600; }
   .question { padding: .1rem .6rem .55rem; border-top: 1px solid var(--luu-border, #c8c8c8); }
   .why { margin: .4rem 0 .2rem; overflow-wrap: anywhere; }
+  .where { margin: 0 0 .3rem; color: var(--luu-fg-muted, #5b6472); overflow-wrap: anywhere; }
   .unheld {
     margin: .3rem 0 .2rem;
     padding: .3rem .5rem;
