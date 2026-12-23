@@ -44,7 +44,7 @@ mod kernel;
 /// inside the container, so this is the host's question only. See
 /// `RECORD/2026-10-30.a-session-carries-its-policies.completed.md` §2.
 pub fn host_gap() -> Option<String> {
-    kernel::prepare(&[], false).missing
+    kernel::prepare(&[], Net::None).missing
 }
 
 /// Read and execute, never write, granted **to a subprocess** whenever any
@@ -279,6 +279,26 @@ pub enum NotePosition {
     Prompt,
 }
 
+/// The network a child is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Net {
+    /// No internet sockets.
+    None,
+    /// Loopback, and nobody else on it: see [`SandboxPolicy::localhost`].
+    Own,
+    /// This machine's.
+    Any,
+}
+
+/// Set by `luu worker`: this process is a session's own, and nothing of
+/// `serve`'s listens beside it when it is a container's.
+static WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that this process is a session's worker.
+pub fn is_a_worker() {
+    WORKER.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A resolved policy, and the thing tools ask.
 #[derive(Debug, Clone)]
 pub struct Sandbox {
@@ -286,6 +306,7 @@ pub struct Sandbox {
     roots: Vec<Root>,
     commands: Vec<String>,
     network: bool,
+    localhost: bool,
     egress: Vec<String>,
     proxy: Option<String>,
     enforcement: Enforcement,
@@ -443,6 +464,7 @@ impl Sandbox {
             roots,
             commands: policy.commands.clone(),
             network: policy.network,
+            localhost: policy.localhost,
             egress: policy.egress.clone(),
             proxy: policy.proxy.clone(),
             enforcement: policy.enforcement,
@@ -531,6 +553,7 @@ impl Sandbox {
                 .collect(),
             commands: self.commands.clone(),
             network: self.network,
+            localhost: self.localhost,
             egress: self.egress.clone(),
             proxy: self.proxy.clone(),
             enforcement: self.enforcement,
@@ -565,6 +588,12 @@ impl Sandbox {
 
     pub fn network(&self) -> bool {
         self.network
+    }
+
+    /// Whether a command with no network may still talk to itself: see
+    /// [`SandboxPolicy::localhost`].
+    pub fn localhost(&self) -> bool {
+        self.localhost
     }
 
     pub fn egress(&self) -> &[String] {
@@ -753,7 +782,14 @@ impl Sandbox {
             }));
         }
 
-        let prepared = kernel::prepare(&self.roots, self.network);
+        let prepared = kernel::prepare(
+            &self.roots,
+            match (self.network, self.localhost) {
+                (true, _) => Net::Any,
+                (false, true) => Net::Own,
+                (false, false) => Net::None,
+            },
+        );
         // The rlimits join `how` rather than living beside it: they are one
         // more mechanism holding this child, and the rule is that a verdict
         // names every one of them. On macOS this is the whole of `how` — the

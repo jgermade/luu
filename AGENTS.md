@@ -287,6 +287,8 @@ echo '{"type":"approve_plan","job":2,"files":["Cargo.toml"]}' \
 #   git   = true     # the `git` tool: commits, fetches and pushes from here
 #   [network.registries]
 #   allow = ["crates.io"]
+#   [network.local]
+#   allow = ["localhost"]   # ports of its own: a server and its tests
 #   [files.project]
 #   allow = [{ path = ".", access = "read-write" }]
 #   [image.dev]

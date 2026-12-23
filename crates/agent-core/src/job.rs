@@ -233,6 +233,9 @@ impl Plan {
             paths: Vec::new(),
             commands: Vec::new(),
             network: session.network() && (self.network || !self.egress.is_empty()),
+            // The session's, as its limits are: it reaches nobody, so a plan
+            // has nothing to declare.
+            localhost: session.localhost(),
             egress: narrowed_egress,
             proxy: session.proxy().map(String::from),
             // The strictest of the two, which for this field is the session's

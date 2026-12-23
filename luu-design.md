@@ -788,6 +788,14 @@ and 2, and 3 in its development posture. See
    nothing outside its domain — not `serve`, not another session's command —
    and the verdict says `(signals scoped)` where the kernel held it. Before
    2026-11-04 one user's command could signal `serve` in the image.
+   **A command may be given ports without the network** (`localhost = true`, or
+   `localhost` in a network list): it runs in a network namespace of its own
+   with nothing in it but loopback. A server and its tests, in one command, work;
+   the internet, this machine's services and luu's own port — which asks nobody
+   on loopback — are not there. One command does not see another's ports. Where
+   the kernel gives no namespace, a container with no route out serves the same;
+   otherwise it gets no sockets and the verdict says why. Off Linux nothing
+   holds a command's sockets, so this says nothing there.
 3. **A container.** Below, and *on top of* level 2 rather than instead of it:
    Landlock survives `exec` and cannot be dropped. On a Mac it is not a
    duplicate boundary, it is **the only one there is** — which is why it comes
@@ -800,6 +808,7 @@ resolved result:
 [sandbox]
 enforcement = "kernel"          # or "best-effort"
 network = false
+localhost = false               # ports of its own, with nobody else on them
 commands = ["cargo", "git"]     # program names, never a shell string
 
 [sandbox.limits]                # what a child may spend, not what it may reach
@@ -895,7 +904,7 @@ approval nobody can prove the authorship of was, until signatures existed, the
 one authority in the system taken on trust because it arrived on the right
 socket.
 
-What level 2 does *not* claim: it is not a network namespace (blocking the
+What level 2 does *not* claim: without `localhost` it is not a network namespace (blocking the
 internet address families stops a program opening a connection, not one that
 inherited a socket). Canonicalize-then-open **no longer** leaves a TOCTOU window
 for the in-process tools: they open with `openat2(RESOLVE_BENEATH)` relative to

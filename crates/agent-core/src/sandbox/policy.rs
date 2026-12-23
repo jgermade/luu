@@ -204,6 +204,13 @@ pub struct SandboxPolicy {
     pub commands: Vec<String>,
     #[serde(default)]
     pub network: bool,
+    /// Whether a command with no network may open ports and reach the ones it
+    /// opened: it gets a network of its own with nothing in it but loopback, so
+    /// `localhost` is the command and what it started, never this machine's
+    /// services — luu's own port, which asks nobody on loopback, among them.
+    /// Says nothing where `network` is granted, which already may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub localhost: bool,
     /// Permitted domain patterns when network is enabled. Empty permits all.
     #[serde(default)]
     pub egress: Vec<String>,
@@ -238,6 +245,7 @@ impl Default for SandboxPolicy {
             paths: vec![PathRule::new(".", Access::ReadWrite)],
             commands: Vec::new(),
             network: false,
+            localhost: false,
             egress: Vec::new(),
             proxy: None,
             enforcement: Enforcement::default(),

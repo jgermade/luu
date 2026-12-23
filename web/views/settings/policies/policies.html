@@ -25,7 +25,7 @@
 
   const KINDS = [
     { key: "shell", label: "Shell", what: "Programs run_command may run, by name. One in neither zone is asked of you.", placeholder: "a program" },
-    { key: "network", label: "Network", what: "Hosts a command may reach — *.a.host for its subdomains, * for any. A plan may be given others at the gate.", placeholder: "a host, or *" },
+    { key: "network", label: "Network", what: "Hosts a command may reach — *.a.host for its subdomains, * for any. localhost lets it open ports and reach only its own: a server and its tests. A plan may be given other hosts at the gate.", placeholder: "a host, * or localhost" },
     { key: "files", label: "Files", what: "Paths beyond the working directory's own read, relative to it, and how far each may be used. A write anywhere else in it is asked of you.", placeholder: "a path" },
   ]
   const ZONES = [

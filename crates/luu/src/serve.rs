@@ -792,6 +792,9 @@ pub struct Floor {
     commands: Vec<String>,
     /// Whether it may reach the network. The session's, unchanged.
     network: bool,
+    /// Whether it may open ports for itself, on a loopback of its own.
+    #[serde(default)]
+    localhost: bool,
     /// Whether a write it refuses, and the policy file would allow, is put to
     /// the person watching — *allow once* — rather than handed to the model as
     /// a refusal. `false` where approvals must be signed, since a click is not
@@ -827,6 +830,7 @@ impl Floor {
             writes: policy.paths.iter().filter(writable).map(spelt).collect(),
             commands: policy.commands.clone(),
             network: policy.network,
+            localhost: policy.localhost,
             asks,
         }
     }

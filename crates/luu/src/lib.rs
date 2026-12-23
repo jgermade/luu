@@ -3346,6 +3346,7 @@ pub async fn run() -> Result<()> {
     }
 
     if let Command::Worker { commands } = &command {
+        agent_core::sandbox::is_a_worker();
         return serve_stdio(
             std::sync::Arc::new(Tools::standard()),
             commands.clone(),

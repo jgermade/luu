@@ -7,14 +7,14 @@
 //!
 //! In-process tools are unaffected — they never had kernel enforcement to lose.
 
-use super::Root;
+use super::{Net, Root};
 
 pub(super) struct Prepared {
     pub(super) how: Option<String>,
     pub(super) missing: Option<String>,
 }
 
-pub(super) fn prepare(_roots: &[Root], _network: bool) -> Prepared {
+pub(super) fn prepare(_roots: &[Root], _net: Net) -> Prepared {
     Prepared {
         how: None,
         missing: Some(format!(

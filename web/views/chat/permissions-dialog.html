@@ -348,7 +348,8 @@
 
       <h3>A draft, without asking</h3>
       <p :if="floor" class="dim small marked" :class.focused="focus?.key === 'floor'">reads {{ floor.reads.join(" · ") || "nothing" }} · runs {{ floor.commands.join(" · ") || "nothing" }}<span
-          :if="floor.network"> · reaches the network</span> · writes {{ (floor.writes || []).join(" · ") || "nothing" }}
+          :if="floor.network"> · reaches the network</span><span
+          :if="floor.localhost && !floor.network"> · opens ports for itself</span> · writes {{ (floor.writes || []).join(" · ") || "nothing" }}
       </p>
       <p class="dim small">Anything else a draft would do in the folder is asked of you, unless a list denies it.</p>
     </div>

@@ -17,6 +17,9 @@
 //! [network.registries]
 //! allow = ["crates.io", "*.crates.io"]
 //!
+//! [network.local]
+//! allow = ["localhost"]     # ports of its own, and nothing it did not start
+//!
 //! [files.project]
 //! allow = [{ path = ".", access = "read-write" }]
 //! ```
@@ -158,6 +161,7 @@ impl Policies {
                 .chain(files.1.allow.iter().cloned()),
         );
         (policy.network, policy.egress) = network_of(&network.1.allow);
+        policy.localhost = network.1.allow.iter().any(|host| host == LOCALHOST);
         let worker = WorkerConfig {
             runtime: place.runtime,
             image: place.image.clone(),
@@ -401,11 +405,16 @@ pub fn widen(
     }
 }
 
-/// What a network list's `allow` grants: no network for none, any host for
-/// `*`, and those hosts through the proxy otherwise.
+/// The one entry of a network list that is not a host to reach: ports a
+/// command opens for itself. See [`SandboxPolicy::localhost`].
+pub const LOCALHOST: &str = "localhost";
+
+/// What a network list's `allow` grants: no network for none — or for nothing
+/// but [`LOCALHOST`] — any host for `*`, and those hosts through the proxy
+/// otherwise.
 fn network_of(allow: &[String]) -> (bool, Vec<String>) {
     match allow {
-        [] => (false, Vec::new()),
+        _ if allow.iter().all(|host| host == LOCALHOST) => (false, Vec::new()),
         _ if allow.iter().any(|host| host == "*") => (true, Vec::new()),
         _ => (true, allow.to_vec()),
     }
@@ -414,6 +423,7 @@ fn network_of(allow: &[String]) -> (bool, Vec<String>) {
 /// [`network_of`] backwards: the `allow` a sandbox's network amounts to.
 fn network_allow(granted: &SandboxPolicy) -> Vec<String> {
     match (granted.network, granted.egress.is_empty()) {
+        (false, _) if granted.localhost => vec![LOCALHOST.to_string()],
         (false, _) => Vec::new(),
         (true, true) => vec!["*".to_string()],
         (true, false) => granted.egress.clone(),
@@ -437,6 +447,11 @@ fn check_zones(at: &str, list: &Zones, hosts: bool) -> Result<(), String> {
             if !hosts && entry.contains('/') {
                 return Err(format!(
                     "{at} {zone} has \"{entry}\": a program's name, never a path or a command line"
+                ));
+            }
+            if hosts && zone == "deny" && entry == LOCALHOST {
+                return Err(format!(
+                    "{at} deny has \"localhost\": nobody is given it unless a list allows it"
                 ));
             }
             if entry == "*" && (zone == "deny" || (zone == "allow" && !hosts)) {
@@ -572,6 +587,25 @@ mod tests {
 
     /// `git` is a shell list's: it changes the list's hash, is copied into the
     /// session, and is refused in a network list.
+    #[test]
+    fn localhost_is_ports_of_its_own_and_not_the_network() {
+        let made = policies(
+            "[network.local]\nallow = [\"localhost\"]\n\
+             [network.both]\nallow = [\"localhost\", \"crates.io\"]\n",
+        );
+        let local = made
+            .compose(&Place::host(), None, Some("local"), None)
+            .unwrap()
+            .policy;
+        assert!(local.localhost && !local.network);
+        assert_eq!(network_allow(&local), ["localhost"], "and it reads back");
+        let both = made
+            .compose(&Place::host(), None, Some("both"), None)
+            .unwrap()
+            .policy;
+        assert!(both.localhost && both.network);
+    }
+
     #[test]
     fn a_shell_list_gives_git_and_a_network_list_does_not() {
         let compose = |text: &str| {
@@ -848,6 +882,7 @@ mod tests {
         assert!(asking.to_string().contains("unknown field `ask`"));
 
         // `*` on a network list is any host, as `network = true` with no egress.
+        assert!(refused("[network.n]\ndeny = [\"localhost\"]\n").contains("allows it"));
         let any = policies("[network.n]\nallow = [\"*\"]\n");
         any.check().expect("any host is a thing to say");
         assert_eq!(network_of(&any.network["n"].allow), (true, Vec::new()));

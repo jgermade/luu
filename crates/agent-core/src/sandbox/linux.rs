@@ -25,7 +25,7 @@ use seccompiler::{
     SeccompRule, TargetArch,
 };
 
-use super::{Access, Root};
+use super::{Access, Net, Root};
 
 /// The Landlock ABI whose access rights we ask to handle.
 ///
@@ -70,14 +70,27 @@ pub(super) struct Prepared {
     pub(super) missing: Option<String>,
     ruleset: Option<OwnedFd>,
     filter: Option<BpfProgram>,
+    /// What moves the child to a network of its own, when it gets one.
+    own_network: Option<OwnNetwork>,
 }
 
-pub(super) fn prepare(roots: &[Root], network: bool) -> Prepared {
+pub(super) fn prepare(roots: &[Root], net: Net) -> Prepared {
+    // Where the kernel gives no network of its own, the child gets no sockets,
+    // as if nobody had asked: less than was granted, never this machine's.
+    let own = match net {
+        Net::Own => own_network(),
+        _ => Err(String::new()),
+    };
+    let sockets = match (net, &own) {
+        (Net::Any, _) => Sockets::Any,
+        (Net::Own, Ok(_)) => Sockets::Loopback,
+        _ => Sockets::None,
+    };
     let (ruleset, ruleset_gap) = match build_ruleset(roots) {
         Ok(fd) => (Some(fd), None),
         Err(why) => (None, Some(why)),
     };
-    let (filter, filter_gap) = match build_filter(network) {
+    let (filter, filter_gap) = match build_filter(sockets) {
         Ok(program) => (Some(program), None),
         Err(why) => (None, Some(why)),
     };
@@ -93,28 +106,42 @@ pub(super) fn prepare(roots: &[Root], network: bool) -> Prepared {
         });
     }
     if filter.is_some() {
-        how.push(match network {
-            true => "seccomp (ptrace)".to_string(),
-            false => "seccomp (no sockets, no ptrace)".to_string(),
+        how.push(match (sockets, net, &own) {
+            (Sockets::Any, ..) => "seccomp (ptrace)".to_string(),
+            (Sockets::Loopback, ..) => {
+                "seccomp (no ptrace) + a network of its own (localhost, nothing else)".to_string()
+            }
+            (_, Net::Own, Err(why)) => {
+                format!("seccomp (no sockets, no ptrace; localhost was not given: {why})")
+            }
+            _ => "seccomp (no sockets, no ptrace)".to_string(),
         });
     }
 
     let missing: Vec<String> = [ruleset_gap, filter_gap].into_iter().flatten().collect();
+
+    // A child whose sockets nothing filters is not moved either: the gap is
+    // named, and what it means is `enforcement`'s to say.
+    let own_network = own.ok().flatten();
 
     Prepared {
         how: (!how.is_empty()).then(|| how.join(" + ")),
         missing: (!missing.is_empty()).then(|| missing.join("; ")),
         ruleset,
         filter,
+        own_network,
     }
 }
 
 impl Prepared {
     pub(super) fn install(self, command: &mut std::process::Command) {
         let Self {
-            ruleset, filter, ..
+            ruleset,
+            filter,
+            own_network,
+            ..
         } = self;
-        if ruleset.is_none() && filter.is_none() {
+        if ruleset.is_none() && filter.is_none() && own_network.is_none() {
             return;
         }
 
@@ -124,6 +151,10 @@ impl Prepared {
         // a raw errno without touching the allocator.
         unsafe {
             command.pre_exec(move || {
+                // First: it writes under `/proc`, which the ruleset refuses.
+                if let Some(own) = &own_network {
+                    own.enter()?;
+                }
                 // Both mechanisms require it, and a child that could regain
                 // privileges through a setuid binary would be holding neither.
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -196,7 +227,7 @@ fn build_ruleset(roots: &[Root]) -> Result<OwnedFd, String> {
 /// `cargo` makes is a permanent maintenance surface that fails closed on
 /// somebody's machine at the worst moment; this stops four things and says
 /// which four.
-fn build_filter(network: bool) -> Result<BpfProgram, String> {
+fn build_filter(sockets: Sockets) -> Result<BpfProgram, String> {
     let Some(arch) = SECCOMP_ARCH else {
         return Err(format!(
             "seccomp has no filter for {}",
@@ -206,12 +237,17 @@ fn build_filter(network: bool) -> Result<BpfProgram, String> {
 
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
 
-    if !network {
+    let refused: &[libc::c_int] = match sockets {
+        Sockets::Any => &[],
+        Sockets::Loopback => &[libc::AF_PACKET],
+        Sockets::None => &[libc::AF_INET, libc::AF_INET6, libc::AF_PACKET],
+    };
+    if !refused.is_empty() {
         // Filtered on the address family rather than on `socket` as a whole:
         // libc needs `AF_UNIX` and `AF_NETLINK` to so much as resolve a user
         // name. An empty rule list would mean "always", so these are conditions.
         let mut families = Vec::new();
-        for family in [libc::AF_INET, libc::AF_INET6, libc::AF_PACKET] {
+        for &family in refused {
             let condition =
                 SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Eq, family as u64)
                     .map_err(|error| format!("seccomp condition: {error}"))?;
@@ -234,6 +270,11 @@ fn build_filter(network: bool) -> Result<BpfProgram, String> {
         rules.insert(syscall, Vec::new());
     }
 
+    // The way back out of a network of its own, for a child running as root.
+    if sockets == Sockets::Loopback {
+        rules.insert(libc::SYS_setns, Vec::new());
+    }
+
     let filter = SeccompFilter::new(
         rules,
         SeccompAction::Allow,
@@ -243,6 +284,149 @@ fn build_filter(network: bool) -> Result<BpfProgram, String> {
     .map_err(|error| format!("seccomp filter: {error}"))?;
 
     BpfProgram::try_from(filter).map_err(|error| format!("seccomp program: {error}"))
+}
+
+/// The internet sockets a child may open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sockets {
+    None,
+    /// Any, in a network that has only loopback.
+    Loopback,
+    Any,
+}
+
+/// How a child gets a network with nothing in it but loopback, made in the
+/// parent for the reason [`Prepared`] is: after the fork nothing may allocate.
+#[derive(Debug, Clone)]
+struct OwnNetwork {
+    /// `uid uid 1` and `gid gid 1`: the child is who it was.
+    uid_map: Vec<u8>,
+    gid_map: Vec<u8>,
+}
+
+impl OwnNetwork {
+    fn new() -> Self {
+        // SAFETY: neither call can fail or touches memory.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        Self {
+            uid_map: format!("{uid} {uid} 1").into_bytes(),
+            gid_map: format!("{gid} {gid} 1").into_bytes(),
+        }
+    }
+
+    /// Moves the calling process to a new network and brings its loopback up.
+    /// Only system calls: it runs between `fork` and `exec`.
+    fn enter(&self) -> std::io::Result<()> {
+        fn put(path: &std::ffi::CStr, bytes: &[u8]) -> std::io::Result<()> {
+            // SAFETY: a NUL-terminated path, and a buffer of the length given.
+            unsafe {
+                let fd = libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let written = libc::write(fd, bytes.as_ptr().cast(), bytes.len());
+                let error = std::io::Error::last_os_error();
+                libc::close(fd);
+                match written == bytes.len() as isize {
+                    true => Ok(()),
+                    false => Err(error),
+                }
+            }
+        }
+        // SAFETY: system calls over values on this stack.
+        unsafe {
+            // Root may, with nothing else; anybody else may in a user
+            // namespace, where they are still themselves.
+            if libc::unshare(libc::CLONE_NEWNET) != 0 {
+                if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                put(c"/proc/self/setgroups", b"deny")?;
+                put(c"/proc/self/uid_map", &self.uid_map)?;
+                put(c"/proc/self/gid_map", &self.gid_map)?;
+            }
+            let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+            if socket < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut request: libc::ifreq = std::mem::zeroed();
+            request.ifr_name[0] = b'l' as libc::c_char;
+            request.ifr_name[1] = b'o' as libc::c_char;
+            request.ifr_ifru.ifru_flags = libc::IFF_UP as libc::c_short;
+            let up = libc::ioctl(socket, libc::SIOCSIFFLAGS as _, &request);
+            let error = std::io::Error::last_os_error();
+            libc::close(socket);
+            match up {
+                0 => Ok(()),
+                _ => Err(error),
+            }
+        }
+    }
+}
+
+/// How this machine gives a child a network of its own: `Some` moves it to
+/// one, `None` is a container that already has nothing but loopback. Tried
+/// once, in a child that does nothing else, because whether the kernel lets it
+/// is a matter of its version, its settings and what this process runs in.
+fn own_network() -> Result<Option<OwnNetwork>, String> {
+    static TRIED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let own = OwnNetwork::new();
+    let tried = TRIED.get_or_init(|| {
+        // SAFETY: the child makes system calls and leaves without unwinding or
+        // running anything of the parent's; the parent waits for that child.
+        unsafe {
+            let child = libc::fork();
+            if child == 0 {
+                let code = match own.enter() {
+                    Ok(()) => 0,
+                    Err(error) => error.raw_os_error().unwrap_or(255).min(255),
+                };
+                libc::_exit(code);
+            }
+            if child < 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let mut status = 0;
+            while libc::waitpid(child, &mut status, 0) < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error.to_string());
+                }
+            }
+            match (libc::WIFEXITED(status), libc::WEXITSTATUS(status)) {
+                (true, 0) => Ok(()),
+                (true, code) => Err(std::io::Error::from_raw_os_error(code).to_string()),
+                _ => Err("the attempt was killed".to_string()),
+            }
+        }
+    });
+    match tried {
+        Ok(()) => Ok(Some(own)),
+        Err(_) if alone_in_a_container() => Ok(None),
+        Err(why) => Err(format!("this kernel gives no network of its own, {why}")),
+    }
+}
+
+/// Whether this is a session's worker in a container with no way out: what
+/// `--network none` leaves. Its loopback is the session's and nobody else's.
+fn alone_in_a_container() -> bool {
+    // The container's first process, or the child of its `--init`. A worker
+    // started straight on this machine is `serve`'s child, beside its port.
+    // SAFETY: neither call can fail.
+    let first = unsafe { libc::getpid() == 1 || libc::getppid() == 1 };
+    super::WORKER.load(std::sync::atomic::Ordering::Relaxed)
+        && first
+        && std::fs::read_to_string("/proc/net/route").is_ok_and(|v4| goes_nowhere(&v4))
+        // Absent where the kernel has no IPv6.
+        && std::fs::read_to_string("/proc/net/ipv6_route").map_or(true, |v6| {
+            v6.lines()
+                .all(|line| line.split_whitespace().next_back() == Some("lo"))
+        })
+}
+
+/// A `/proc/net/route` with its heading and no route.
+fn goes_nowhere(routes: &str) -> bool {
+    routes.lines().skip(1).all(|line| line.trim().is_empty())
 }
 
 /// The kernel's Landlock ABI, for reporting only.
@@ -278,6 +462,7 @@ mod tests {
                 paths: vec![PathRule::new(".", Access::ReadWrite)],
                 commands: vec!["/bin/sh".into()],
                 network,
+                localhost: false,
                 egress: Vec::new(),
                 proxy: None,
                 enforcement: Enforcement::BestEffort,
@@ -313,13 +498,13 @@ mod tests {
     #[test]
     fn the_filter_stops_the_internet_and_leaves_unix_sockets_alone() {
         // No kernel dependency beyond seccomp itself, which every Linux has.
-        assert!(build_filter(false).is_ok());
-        assert!(build_filter(true).is_ok());
+        assert!(build_filter(Sockets::None).is_ok());
+        assert!(build_filter(Sockets::Any).is_ok());
     }
 
     #[test]
     fn a_child_cannot_open_an_internet_socket() {
-        if build_filter(false).is_err() || !std::path::Path::new("/bin/sh").exists() {
+        if build_filter(Sockets::None).is_err() || !std::path::Path::new("/bin/sh").exists() {
             return;
         }
         let dir = scratch("nonet");
@@ -334,6 +519,60 @@ mod tests {
         // would pass the assertion above for the wrong reason.
         assert_eq!(run_under(&sandbox, "true"), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server and its client in one command, which is what a program's tests
+    /// are; and nothing this machine listens on, which is what luu is.
+    #[test]
+    fn a_child_with_localhost_reaches_itself_and_nothing_of_this_machine() {
+        let bash = std::path::Path::new("/bin/bash");
+        let python = std::path::Path::new("/usr/bin/python3");
+        if own_network().is_err() || build_ruleset(&[]).is_err() || !bash.exists() {
+            return;
+        }
+        let dir = scratch("localhost");
+        let with = |localhost| {
+            Sandbox::new(
+                &SandboxPolicy {
+                    commands: vec!["/bin/sh".into()],
+                    localhost,
+                    ..SandboxPolicy::default()
+                },
+                &dir,
+            )
+            .unwrap()
+        };
+        let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ours.local_addr().unwrap().port();
+        let reach = format!("exec /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
+        assert_ne!(run_under(&with(true), &reach), 0, "it reached this machine");
+        assert_eq!(run_under(&with(true), "true"), 0);
+
+        if python.exists() {
+            let serve = "exec /usr/bin/python3 -c 'import socket\n\
+                 s = socket.create_server((\"127.0.0.1\", 3000))\n\
+                 c = socket.create_connection((\"127.0.0.1\", 3000))\n\
+                 c.sendall(b\"hi\")\n\
+                 assert s.accept()[0].recv(2) == b\"hi\"'";
+            assert_eq!(run_under(&with(true), serve), 0, "its own port");
+            assert_ne!(run_under(&with(false), serve), 0, "nobody gave it");
+        }
+        assert!(
+            with(true)
+                .prepare_command("/bin/sh")
+                .is_ok_and(|held| format!("{:?}", held.verdict).contains("localhost")),
+            "the verdict says so",
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_route_is_a_way_out() {
+        let heading = "Iface\tDestination\tGateway \tFlags\n";
+        assert!(goes_nowhere(heading));
+        assert!(!goes_nowhere(&format!(
+            "{heading}eth0\t00000000\t0100A8C0\t0003\n"
+        )));
     }
 
     #[test]
@@ -396,7 +635,7 @@ mod tests {
             "its own child is still its to stop",
         );
         assert!(
-            prepare(&[], false)
+            prepare(&[], Net::None)
                 .how
                 .is_some_and(|how| how.contains("signals scoped")),
             "the verdict says it held",

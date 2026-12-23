@@ -424,9 +424,10 @@ impl Agency {
                 true => "(none)".to_string(),
                 false => self.sandbox.commands().join(", "),
             },
-            match self.sandbox.network() {
-                true => "allowed",
-                false => "denied",
+            match (self.sandbox.network(), self.sandbox.localhost()) {
+                (true, _) => "allowed",
+                (false, true) => "denied, but for ports a command opens for itself",
+                (false, false) => "denied",
             },
             self.sandbox.enforcement().as_str(),
         ));

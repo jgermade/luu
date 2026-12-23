@@ -603,7 +603,7 @@
   const floorLine = f => !f ? null : [
     `reads ${f.reads?.length ? f.reads.join(" · ") : "nothing"}`,
     listed("runs", f.commands),
-    f.network ? "reaches the network" : null,
+    f.network ? "reaches the network" : f.localhost ? "opens ports for itself" : null,
     f.writes?.length ? `writes only to ${f.writes.join(" · ")}` : "writes nothing",
   ].filter(Boolean).join(" · ") + (f.asks ? "; anything else is asked" : "")
   const planLine = p => !p ? null : [
@@ -1367,7 +1367,8 @@
           <p :if="floor" class="dim floor">
             unapproved, a turn reads {{ floor?.reads.length ? floor.reads.join(" · ") : "nothing" }}<span
               :if="floor?.commands.length"> · runs {{ floor?.commands.join(" · ") }}</span><span
-              :if="floor?.network"> · reaches the network</span> — and writes <span
+              :if="floor?.network"> · reaches the network</span><span
+              :if="floor?.localhost && !floor?.network"> · opens ports for itself</span> — and writes <span
               :if="floor?.writes?.length">only to {{ floor.writes.join(" · ") }}</span><span
               :if="!floor?.writes?.length">nothing</span><span
               :if="floor?.asks">; anything else is asked of you first</span>
