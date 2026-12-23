@@ -12,7 +12,7 @@ directory per revision; nothing there is an answer to what this file answers. Se
 - **Optimize the context window** for local models (7B–32B, 8K–32K context) — the key differentiator vs. existing solutions that don't do this well.
 - **Constrain resource access**: configurable folders and commands the agent can reach, checked in our own code *and* held by the kernel (Landlock + seccomp) for anything that runs as a subprocess.
 - **Container mode**: option to run inside a container to isolate system access.
-- **CLI mode**: direct terminal usage.
+- **CLI mode**: direct terminal usage — `luu code` to talk, `luu chat` for one prompt or a script.
 - **No editor integration in the MVP** (since 2026-10-30): the VS Code extension and
   `luu stdio`, its only consumer, are retired. One that comes back talks to `luu serve`
   over its WebSocket, as the page does. See [`RECORD/2026-10-30.no-editor-in-the-mvp.completed.md`](RECORD/2026-10-30.no-editor-in-the-mvp.completed.md).
@@ -137,7 +137,10 @@ that ignores it whole — and the system's temporary folder, or in a container t
 container's own `/tmp` (an in-image path beside the image's toolchain, since the
 host's is not inside it). *El modo draft solo debe poder leer, y escribir en
 carpetas temporales.* The floor is `session::draft_floor`: `read_only`, then the
-scratch at read-write, the narrower rule winning under the read-only tree.
+scratch at read-write, the narrower rule winning under the read-only tree. **A
+person's yes keeps it** (since 2026-12-22): a command allowed in a draft runs
+with the session's lists *and* that scratch (`Agency::answered`), so an answer
+only ever adds.
 
 **The refusal names the draft, one turn in.** `Authority::Draft` carries an
 `Option<JobId>`: `None` on the first prompt of a session, where the sandbox is
@@ -241,6 +244,13 @@ with the longest path that covers it, or a note that a program in neither zone i
 shows the three lists zone by zone and what a draft does without asking. It reads `/api/settings`' `lists` (`policies::ListsView`: the
 environment's lists as written, or a policy file's grants as `allow`) and the calls and answers
 the page already holds; it edits nothing — that is Settings'.
+**A call a list refused carries the way to change it** (since 2026-12-22): *Add to the policy*,
+or *Lift it in the policy* for a program the list denies, on the call's card and on the followed
+row in Permissions. It opens Settings → Policies with the change in its draft, unsaved, on the
+list the session copied — a new list where there is none. Only where a list is the reason: not on
+a person's no, a program the plan left out, a write inside the folder or a kernel that cannot hold
+the child (`web/helpers/policy-fix.js`). The next session gets it; this one keeps its copy. See
+[`RECORD/2026-12-22.add-to-the-policy.completed.md`](RECORD/2026-12-22.add-to-the-policy.completed.md).
 
 It is only as strong as `enforcement`: under `best-effort` there is no Landlock,
 so a subprocess started by a draft turn can write anyway — true of every path
@@ -417,7 +427,7 @@ difference between them is what a person had to add — the cost of the gate. Ho
 to measure it is [`RECORD/2026-08-31.the-gate-probe.completed.md`](RECORD/2026-08-31.the-gate-probe.completed.md).
 
 **And the server says no out loud.** A `refused` message carries the request it
-answers, a reason (`busy`, `pending`, `task`, `not_granted`) and a sentence for
+answers, a reason (`busy`, `pending`, `job`, `not_granted`, `attached`…) and a sentence for
 a person. Before it, a client could not tell a refusal from a message that never
 arrived, and the debug UI had to guess by disabling its own composer — which is
 not a permission model and not an interface either.
@@ -637,7 +647,9 @@ The model never executes anything directly — it only emits a structured reques
   template tag, which arrives as content when the server did not parse it. A
   reply that mixes them is read in **text order**, earliest call first, so a
   fence later in the reply cannot shadow the blocks before it; a block whose
-  body does not parse is text and is not a call. **A call written while thinking is not a call**: the
+  body does not parse is text and is not a call. In a ```` ```json ```` block or
+  bare in the text, an object with no `arguments` is data, not a call:
+  `{"name": "Exercise"}` is what a web program's API answers. **A call written while thinking is not a call**: the
   reasoning is masked out before the reader looks (`tools::mask_thinking`),
   because that is where a model tries a call out and drops it, and the text
   itself — stored, resent, inspected — is left as the model wrote it. See
@@ -776,6 +788,14 @@ and 2, and 3 in its development posture. See
    nothing outside its domain — not `serve`, not another session's command —
    and the verdict says `(signals scoped)` where the kernel held it. Before
    2026-11-04 one user's command could signal `serve` in the image.
+   **A command may be given ports without the network** (`localhost = true`, or
+   `localhost` in a network list): it runs in a network namespace of its own
+   with nothing in it but loopback. A server and its tests, in one command, work;
+   the internet, this machine's services and luu's own port — which asks nobody
+   on loopback — are not there. One command does not see another's ports. Where
+   the kernel gives no namespace, a container with no route out serves the same;
+   otherwise it gets no sockets and the verdict says why. Off Linux nothing
+   holds a command's sockets, so this says nothing there.
 3. **A container.** Below, and *on top of* level 2 rather than instead of it:
    Landlock survives `exec` and cannot be dropped. On a Mac it is not a
    duplicate boundary, it is **the only one there is** — which is why it comes
@@ -788,6 +808,7 @@ resolved result:
 [sandbox]
 enforcement = "kernel"          # or "best-effort"
 network = false
+localhost = false               # ports of its own, with nobody else on them
 commands = ["cargo", "git"]     # program names, never a shell string
 
 [sandbox.limits]                # what a child may spend, not what it may reach
@@ -883,7 +904,7 @@ approval nobody can prove the authorship of was, until signatures existed, the
 one authority in the system taken on trust because it arrived on the right
 socket.
 
-What level 2 does *not* claim: it is not a network namespace (blocking the
+What level 2 does *not* claim: without `localhost` it is not a network namespace (blocking the
 internet address families stops a program opening a connection, not one that
 inherited a socket). Canonicalize-then-open **no longer** leaves a TOCTOU window
 for the in-process tools: they open with `openat2(RESOLVE_BENEATH)` relative to
@@ -891,6 +912,18 @@ the granting root, so the kernel refuses an escape during resolution and the
 verdict reads `Applied::Kernel`. Where the syscall is missing — pre-5.6, a seccomp
 profile that blocks it, macOS — the old two-step is what happens and the verdict
 says so.
+
+**`git` runs on the host, and the container never has the credentials.** Offered
+where the session's shell list says `git = true`. Its reads are commands like any
+other; a commit, a branch, a fetch and a push are done on this side. What a
+container left in `.git` must not become a program run here, so anything that
+reads the work tree or uses a credential runs in a repository of luu's own that
+borrows the project's objects and not its configuration, the project's `.git` is
+touched only for refs and the index with hooks off, and the files of a commit are
+read following no symlink. A fetch and a push are asked every time, in a job too,
+naming the address and the commits. In every container, with the tool
+or without, `.git` is mounted read-only, and no file tool writes inside a `.git` in any session. See
+[`RECORD/2026-12-22.git-from-the-host.WIP.md`](RECORD/2026-12-22.git-from-the-host.WIP.md).
 
 ## Container mode
 
@@ -1259,6 +1292,37 @@ which live session it speaks for (`/ws?session=<id>`, since 2026-10-30), and whi
 `serve` works in. See
 [`RECORD/2026-10-30.no-editor-in-the-mvp.completed.md`](RECORD/2026-10-30.no-editor-in-the-mvp.completed.md), and for how it was, [`RECORD/2026-09-04.protocol-over-stdio.completed.md`](RECORD/2026-09-04.protocol-over-stdio.completed.md)
 and [`RECORD/2026-09-04.vscode-extension.completed.md`](RECORD/2026-09-04.vscode-extension.completed.md).
+
+## `luu code`: the conversation in a terminal
+
+A second client of `luu serve`, in `crates/luu/src/code/`: a prompt, the lines a turn makes, and the
+three questions it asks (a held call, a plan, the step limit). It prints to the terminal's own
+scrollback and redraws only the last rows. The agent, the gate and the sessions are the server's, so
+a session begun here is in the page's history.
+
+`/new`, `/resume` and `/model` go through the API the page uses, always `beside` the current session;
+the last two bring a list that typing narrows. A session picked up is printed from its view, its last
+ten turns, and what it was waiting on is asked again.
+
+It uses the `luu serve` on `127.0.0.1:7878` (or `--url`) when that one's root holds the current
+folder, starting its session `beside` the current one so an open page does not move; otherwise it
+starts its own, a child on a free loopback port that ends when its stdin does. A second server beside
+a running one would load a local model twice. A bearer token (`--auth-token-file`) goes only to a
+server named with `--url`; one with users is not supported.
+
+A reply's Markdown is drawn line by line as it comes (`markdown.rs`), code coloured by the page's own
+highlighter. A held write is shown as a diff against the file (`diff.rs`) and only then asked about.
+`@path` or `@path:10-40` in a prompt attaches the file: it goes as `Prompt.files`, the server reads it
+under the turn's sandbox and says it back in `grounded` as `attached`; one that cannot be read refuses
+the prompt (`attached`). The files offered come from `GET /api/workspace/files`, git's ignored ones
+aside, and the prompts of earlier runs from `GET /api/prompts?folder=`, which reads them out of the
+stored sessions. The page's prompt has the same `@` (`web/lib/mentions.js`), its clip attaches the
+open file, and a prompt the server refuses goes back to where it was typed.
+
+It matches on every `ServerMessage` with no wildcard: a message nobody drew does not compile. A key
+answers a question only 400 ms after it appeared and after the last key, and what a model or a file
+wrote is printed with its control characters shown and not obeyed. See
+[`RECORD/2026-12-22.luu-code.WIP.md`](RECORD/2026-12-22.luu-code.WIP.md).
 
 ## Debug web client (agent protocol)
 
@@ -2568,6 +2632,13 @@ exactly that reason (`record::FORMAT` 11; the format is 14 since, and `luu count
 up): `repeat`, `prune` and `results`, beside `eviction` and
 with the same `None` semantics — a stream written before format 11 does not say, and every one of
 those ran under the defaults without recording that it did.
+`--system-file PATH` sends a file's text in place of luu's one-line system text, for a run that
+compares one sentence with none; `--describe-tool NAME=PATH` does the same for a tool's description,
+and `--remind-repeats` adds a line to the result of a call that repeats the one before it and got the
+same result. The header carries what a run changed, texts whole (`arm`, `record::FORMAT` 30), and its
+absence means a plain run. `chat` only, all off by default, none of them measured yet; the candidates
+are in `scripts/tasks/system/` and `scripts/tasks/tools/`. See
+[`RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`](RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md).
 `scripts/tasks/steady-state.txt` is twenty turns of uniform size, long enough to show what a
 policy does *after* the first eviction, which is where they stop agreeing. Note that the **mock backend
 cannot validate a context strategy** — it does not read the context, so every strategy "wins"
@@ -3208,7 +3279,7 @@ must be this server: off loopback, this server's token would carry what the
 link lets this machine do. **`[host.<name>]`** — a URL and a bearer token in a
 file, the first way this was built — **was removed on 2026-11-09**, with no
 compatibility: a link by key did everything it did
-([`RECORD/2026-11-09.five-decisions.WIP.md`](RECORD/2026-11-09.five-decisions.WIP.md) §72(c)). The project
+([`RECORD/2026-11-09.five-decisions.completed.md`](RECORD/2026-11-09.five-decisions.completed.md) §72(c)). The project
 modal behind the inspector's foot is host, then folder, and *Use this folder*
 keeps the session on screen — or, on another host, loads that host's page and
 the session it has. Where a session runs and what it sends to are the sessions

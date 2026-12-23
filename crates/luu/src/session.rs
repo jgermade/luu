@@ -25,6 +25,26 @@ use tokio::sync::mpsc;
 /// miss on every call, and nothing fails to tell you.
 pub const SYSTEM: &str = "You are luu, a concise local coding agent.";
 
+/// The text a file holds, for `--system-file` in place of [`SYSTEM`] and for
+/// `--describe-tool` in place of a tool's own description.
+///
+/// Trimmed, because a file ends in a newline and [`SYSTEM`] does not: two arms
+/// meant to differ by a sentence should not also differ by a blank line. An
+/// empty one is refused, since a run without the text is not what a wrong path
+/// should quietly become. See
+/// `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
+pub fn text_from(path: &Path) -> Result<String> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text = text.trim();
+    anyhow::ensure!(
+        !text.is_empty(),
+        "{} is empty: there is no text to send",
+        path.display()
+    );
+    Ok(text.to_string())
+}
+
 /// What the agent is asked before a task starts, fused into the current user
 /// message and never into the system block.
 ///
@@ -141,7 +161,11 @@ pub const SCRATCH: &str = ".tmp";
 /// host's temporary folder is not there: the container's own `/tmp` is the
 /// worker's, added beside the image's paths where the worker is started.
 fn draft_floor(sandbox: &Sandbox, contained: bool) -> Sandbox {
-    let floor = sandbox.read_only();
+    with_scratch(sandbox.read_only(), contained)
+}
+
+/// `sandbox`, and a draft's scratch at read-write.
+fn with_scratch(sandbox: Sandbox, contained: bool) -> Sandbox {
     let base = sandbox.base();
     let scratch = base.join(SCRATCH);
     if !scratch.exists() && std::fs::create_dir_all(&scratch).is_ok() {
@@ -151,7 +175,7 @@ fn draft_floor(sandbox: &Sandbox, contained: bool) -> Sandbox {
     if !contained {
         writable.push(std::env::temp_dir());
     }
-    let mut policy = floor.to_policy();
+    let mut policy = sandbox.to_policy();
     crate::policies::widen(
         &mut policy,
         Some(base),
@@ -163,8 +187,8 @@ fn draft_floor(sandbox: &Sandbox, contained: bool) -> Sandbox {
             }),
     );
     match Sandbox::new(&policy, base) {
-        Ok(widened) => widened.under(floor.authority().clone()),
-        Err(_) => floor,
+        Ok(widened) => widened.under(sandbox.authority().clone()),
+        Err(_) => sandbox,
     }
 }
 
@@ -273,6 +297,19 @@ impl Agency {
     /// What holds a turn no approved plan holds. See [`Agency::floor`].
     pub fn floor(&self) -> &Arc<Sandbox> {
         &self.floor
+    }
+
+    /// What a person's yes to a draft's call starts from: the session, **and
+    /// the scratch the draft already had**. Without it a yes took `/tmp` away,
+    /// so an allowed `python3` could not make the temporary directory its own
+    /// tests asked for. See
+    /// `RECORD/2026-12-22.a-program-through-the-page.WIP.md`.
+    pub fn answered(&self) -> Sandbox {
+        let contained = self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_contained());
+        with_scratch(self.sandbox.as_ref().clone(), contained)
     }
 
     /// This posture, as a recording names it — the three facts a reader compares
@@ -387,9 +424,10 @@ impl Agency {
                 true => "(none)".to_string(),
                 false => self.sandbox.commands().join(", "),
             },
-            match self.sandbox.network() {
-                true => "allowed",
-                false => "denied",
+            match (self.sandbox.network(), self.sandbox.localhost()) {
+                (true, _) => "allowed",
+                (false, true) => "denied, but for ports a command opens for itself",
+                (false, false) => "denied",
             },
             self.sandbox.enforcement().as_str(),
         ));
@@ -557,9 +595,11 @@ pub fn header(
         prune: Some(budget.prune),
         results: Some(budget.results),
         fold: Some(budget.fold),
-        authority_draft: authority.draft_note(),
-        authority_plan: authority.plan_note(),
+        authority_draft: authority.draft_note().map(Box::new),
+        authority_plan: authority.plan_note().map(Box::new),
         tool_calls: tool_calls.native().then(|| tool_calls.as_str().to_string()),
+        // Only `luu chat` can be given another; [`Recorder::create`] says so.
+        arm: None,
         started_at,
     }
 }
@@ -610,6 +650,8 @@ impl Recorder {
         posture: Option<record::Posture>,
         authority: &crate::provider::AuthorityNotes,
         tool_calls: crate::provider::ToolCalls,
+        // What `luu chat` changed for a comparison; nothing, for `serve`.
+        changed: &record::Arm,
         started_at: u64,
     ) -> Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -622,9 +664,14 @@ impl Recorder {
             .await
             .with_context(|| format!("creating {}", path.display()))?;
 
-        let header = header(
+        let mut header = header(
             backend, model, budget, counter, posture, authority, tool_calls, started_at,
         );
+        if let RecordLine::Header { arm, .. } = &mut header
+            && *changed != record::Arm::default()
+        {
+            *arm = Some(Box::new(changed.clone()));
+        }
         file.write_all(format!("{}\n", serde_json::to_string(&header)?).as_bytes())
             .await?;
 
@@ -697,6 +744,37 @@ impl Recorder {
 mod tests {
     use super::*;
     use agent_core::context::{Eviction, Prune, Repeat, Results};
+
+    /// A yes adds to what a draft may do. The session's own lists name no
+    /// temporary folder, so a yes used to take the draft's away.
+    #[test]
+    fn a_yes_keeps_the_scratch_the_draft_already_had() {
+        use agent_core::sandbox::{Access, PathRule, SandboxPolicy};
+        // Beside the test binary: under the temporary folder, the project
+        // itself would be what grants it.
+        let base = std::env::current_exe()
+            .unwrap()
+            .with_file_name(format!("luu-scratch-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let policy = SandboxPolicy {
+            paths: vec![PathRule::new(".", Access::Read)],
+            ..SandboxPolicy::default()
+        };
+        let session = Sandbox::new(&policy, &base).unwrap();
+        let scratch = std::env::temp_dir().join("a-test-directory");
+        let writes = |sandbox: &Sandbox| {
+            sandbox
+                .check_path(&scratch, Access::ReadWrite)
+                .verdict
+                .allowed
+        };
+        assert!(!writes(&session), "the premise");
+        assert!(writes(&draft_floor(&session, false)));
+        assert!(writes(&with_scratch(session.clone(), false)));
+        // In a container the host's is not there to give.
+        assert!(!writes(&with_scratch(session, true)));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// The defect format 11 was taken for: this function is handed a whole
     /// `Budget` and wrote down two of its five fields.

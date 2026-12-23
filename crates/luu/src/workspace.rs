@@ -459,6 +459,49 @@ pub async fn tree(sandbox: &Sandbox, relative: &str) -> Result<Tree, Error> {
     })
 }
 
+/// A file to be named, and how big it is.
+#[derive(Debug, Serialize)]
+pub struct Named {
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// How many files [`files`] lists. Past it a path is typed whole.
+const MAX_FILES: usize = 20_000;
+
+/// Every file under the base that git does not ignore and the sandbox lets be
+/// read, by name.
+pub fn files(sandbox: &Sandbox) -> Vec<Named> {
+    match files_under(sandbox, true) {
+        // A folder that a repository above it ignores whole is still the one
+        // being worked in.
+        none if none.is_empty() => files_under(sandbox, false),
+        found => found,
+    }
+}
+
+fn files_under(sandbox: &Sandbox, parents: bool) -> Vec<Named> {
+    let mut found: Vec<Named> = ignore::WalkBuilder::new(sandbox.base())
+        .hidden(false)
+        .parents(parents)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| {
+            let check = sandbox.check_path(entry.path(), Access::Read);
+            check.verdict.allowed
+        })
+        .take(MAX_FILES)
+        .map(|entry| Named {
+            path: relative_of(sandbox.base(), entry.path()),
+            bytes: entry.metadata().map_or(0, |about| about.len()),
+        })
+        .collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
 /// The names in `dir` that git does *not* ignore.
 ///
 /// Depth 1 and `parents(true)`: the walker has to read `.gitignore` files above
@@ -842,6 +885,28 @@ fn classify(sandbox: &Sandbox, canonical: &Path, raw: Vec<PathBuf>) -> Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_ignored_from_above_still_has_its_files() {
+        let root = std::env::temp_dir().join(format!("luu-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in [".git", "scratch/try", "src"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "/scratch\n*.log\n").unwrap();
+        for file in ["scratch/try/a.py", "src/b.py", "src/b.log"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let names = |of: &str| -> Vec<String> {
+            let mut policy = agent_core::sandbox::SandboxPolicy::default();
+            policy.allow(root.join(of), Access::Read);
+            let sandbox = Sandbox::new(&policy, &root.join(of)).unwrap();
+            files(&sandbox).into_iter().map(|file| file.path).collect()
+        };
+        assert_eq!(names("scratch/try"), ["a.py"]);
+        assert_eq!(names("src"), ["b.py"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A chain of directories that each hold one directory is followed to its
     /// end, and stops at the first that holds a file or a second entry.

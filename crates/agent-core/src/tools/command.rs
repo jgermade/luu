@@ -52,6 +52,8 @@ pub const MAX_TIMEOUT_MS: u64 = 600_000;
 pub fn clock_of(call: &crate::tools::ToolCall) -> Duration {
     match call.name.as_str() {
         "run_command" => requested_timeout(&call.arguments),
+        // Its reads are commands with no `timeout_ms`, and a push takes as long.
+        "git" => Duration::from_millis(DEFAULT_TIMEOUT_MS),
         _ => Duration::ZERO,
     }
 }

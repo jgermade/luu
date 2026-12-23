@@ -148,6 +148,7 @@ luu chat "hola" --backend ollama \
   --model qwen2.5-coder:7b --context-limit 8192   # a local Ollama
 luu chat "hola" --backend openai \
   --openai-url http://127.0.0.1:8080/v1           # llama-server, vLLM, LM Studio
+luu code                                          # a conversation in this terminal
 luu serve                                         # the web UI on http://127.0.0.1:7878
 luu tools                                         # the resolved sandbox and the exact prefix
 ```

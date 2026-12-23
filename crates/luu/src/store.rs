@@ -449,6 +449,37 @@ impl SessionStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// The folder each session worked in and the first thing asked in it, by
+    /// its id, as its fold has them; one recorded before format 27 is not here.
+    /// Its own query because it reads every fold, which the list of sessions
+    /// does not.
+    pub fn folders(&self) -> Result<std::collections::HashMap<String, (String, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, json_extract(view, '$.posture.folder') AS folder,
+                    COALESCE(json_extract(view, '$.turns[0].prompt'), '')
+             FROM sessions WHERE folder IS NOT NULL",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What was asked in the last sessions of `folder`, the oldest first, each with
+    /// whose session it is.
+    pub fn prompts(&self, folder: &str) -> Result<Vec<(Option<String>, String)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT owner, json_extract(turn.value, '$.prompt') AS prompt
+             FROM (SELECT id AS session, owner, view,
+                          COALESCE(written_at, started_at) AS written
+                   FROM sessions WHERE json_extract(view, '$.posture.folder') = ?1
+                   ORDER BY written DESC LIMIT 50),
+                  json_each(view, '$.turns') AS turn
+             WHERE prompt IS NOT NULL
+             ORDER BY written, session, turn.id",
+        )?;
+        let rows = statement.query_map([folder], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Whose a stored session is: `None` when there is no such session,
     /// `Some(None)` for one that belongs to nobody.
     pub fn owner_of(&self, id: &str) -> Result<Option<Option<String>>> {

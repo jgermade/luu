@@ -29,11 +29,13 @@ use agent_core::worker::{Runtime, Worker, WorkerConfig, WorkerError, WorkerSpec,
 use crate::provider::BackendKind;
 use crate::session::{
     Agency, DEFAULT_RESERVE, Event, PrefixTracker, Recorder, SYSTEM, counter_for, now_ms, rendered,
+    text_from,
 };
 use anyhow::{Context, Result};
 
 pub mod auth;
 pub mod brands;
+pub mod code;
 pub mod config;
 pub mod engines;
 pub mod export;
@@ -191,6 +193,37 @@ enum Command {
         /// The user database. Defaults to `auth.db` in the state directory.
         #[arg(long, global = true, value_name = "PATH", env = "LUU_AUTH_DB")]
         auth_db: Option<std::path::PathBuf>,
+    },
+
+    /// Talk to a model about the folder you are in, in this terminal.
+    ///
+    /// The same agent as the page: what a session may not do is asked here. It
+    /// uses the `luu serve` running on this machine when that one's folder
+    /// holds this one, and starts one of its own, which ends with it,
+    /// otherwise. See `RECORD/2026-12-22.luu-code.WIP.md`.
+    Code {
+        /// The `luu serve` to use, and no other: `http://127.0.0.1:7878`.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+
+        /// The file with that server's bearer token, where it asks for one.
+        /// Only read with `--url`: a token goes to a server somebody named.
+        #[arg(long, value_name = "PATH", env = "LUU_AUTH_TOKEN_FILE")]
+        auth_token_file: Option<std::path::PathBuf>,
+
+        /// The folder to work in on that server, under the one it was started
+        /// in. The current folder when it is not given.
+        #[arg(long, value_name = "PATH", requires = "url")]
+        folder: Option<String>,
+
+        /// A destination named in `config.toml`, as `[provider.<name>]`. The
+        /// default one when it is not given.
+        #[arg(long, short, value_name = "NAME")]
+        provider: Option<String>,
+
+        /// The model, over the provider's own.
+        #[arg(long, short)]
+        model: Option<String>,
     },
 
     /// Who may log in to a public `serve`: `auth.db` in the state directory.
@@ -365,6 +398,11 @@ enum Command {
         /// `LUU_LOG` (`LUU_LOG=debug`). See `crate::log`.
         #[arg(long)]
         no_log: bool,
+
+        /// Stop when stdin ends, and read no `[server]`: `luu code`'s own
+        /// server, which has to go when the terminal does.
+        #[arg(long, hide = true)]
+        until_stdin_closes: bool,
 
         /// A destination named in the state directory's `config.toml`, as
         /// `[provider.<name>]`: the backend, the URL, the model and the key
@@ -727,6 +765,24 @@ enum Command {
         /// `RECORD/2026-11-09.fold-behind.completed.md`.
         #[arg(long)]
         fold_behind: bool,
+
+        /// Send this file's text in place of luu's own one-line system text;
+        /// the tool definitions still follow it. For comparing one sentence
+        /// with none: the text goes into the recording's header. The
+        /// candidates are in `scripts/tasks/system/`.
+        #[arg(long, value_name = "PATH")]
+        system_file: Option<std::path::PathBuf>,
+
+        /// Send this file's text as a tool's description, in place of its own:
+        /// `read_file=PATH`. Repeatable, and for the same comparisons; the
+        /// candidates are in `scripts/tasks/tools/`.
+        #[arg(long = "describe-tool", value_name = "NAME=PATH")]
+        describe_tools: Vec<String>,
+
+        /// When a call repeats the one before it and gets the same result, add
+        /// a line to that result saying so. Off until it is measured.
+        #[arg(long)]
+        remind_repeats: bool,
 
         /// Pin the sampler's temperature, so two runs meant to be compared
         /// differ only by what they're testing. Unset leaves it to the
@@ -1200,6 +1256,21 @@ fn answer(
         ("", None) => anyhow::bail!("{flag} is needed, and nothing was typed"),
         (typed, _) => Ok(typed.to_string()),
     }
+}
+
+/// Asks this process to stop, the way a person's `kill` does, once its stdin
+/// ends: whoever held the other end is gone, however it went.
+fn stop_when_stdin_closes() {
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        // SAFETY: a signal to this very process, which has a handler for it.
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGTERM);
+        }
+        #[cfg(not(unix))]
+        std::process::exit(0);
+    });
 }
 
 /// `text` as a QR code, two modules a character with half blocks, in black
@@ -1973,6 +2044,14 @@ enum EnforcementKind {
 }
 
 impl SandboxArgs {
+    /// The tools a run has: luu's six, or none.
+    fn tools(&self) -> Tools {
+        match self.no_tools {
+            true => Tools::new(Vec::new()),
+            false => Tools::standard(),
+        }
+    }
+
     /// Resolves the policy: the file, then the flags, then the working
     /// directory as the base every relative path is taken against.
     ///
@@ -2161,6 +2240,21 @@ impl SandboxArgs {
         };
 
         let sandbox = Sandbox::new(&policy, &base)?;
+        // The project's repository, where the shell list gives the session the
+        // `git` tool. Read before anything of the session runs.
+        let git = match environment.is_some_and(|environment| environment.shell().git)
+            && !self.no_tools
+        {
+            true => {
+                let scratch = crate::config::dir()
+                    .context("the `git` tool needs luu's state directory: set LUU_HOME")?
+                    .join("git");
+                Some(std::sync::Arc::new(
+                    agent_core::tools::git::Repo::at(sandbox.base(), &scratch).await,
+                ))
+            }
+            false => None,
+        };
         let worker = match worker_config.runtime.is_worker() {
             false => None,
             true => {
@@ -2181,6 +2275,8 @@ impl SandboxArgs {
                     // own may take before the worker is treated as stuck. See
                     // `RECORD/2026-09-05.a-clock-at-the-seam.completed.md`.
                     .with_timeout_ms(worker_config.timeout_ms)
+                    // Every contained session's, with the `git` tool or not.
+                    .with_guarded(agent_core::tools::git::guarded(sandbox.base()))
                     // A pod's claim, owner and labels, from the `LUU_KUBE_*`
                     // the chart writes. See
                     // `RECORD/2026-11-03.a-pod-per-session.WIP.md`.
@@ -2199,14 +2295,14 @@ impl SandboxArgs {
                     eprintln!("warning: {}: {gap}", worker_config.runtime);
                 }
                 let worker = start_worker(&spec, sandbox.commands()).await?;
-                Some(std::sync::Arc::new(worker))
+                Some(std::sync::Arc::new(worker.with_git(git.clone())))
             }
         };
 
         Ok(Agency::new(
-            std::sync::Arc::new(match self.no_tools {
-                true => Tools::new(Vec::new()),
-                false => Tools::standard(),
+            std::sync::Arc::new(match git {
+                Some(git) => self.tools().with(Box::new(agent_core::tools::Git(git))),
+                None => self.tools(),
             }),
             std::sync::Arc::new(sandbox),
             agent_core::agent::Limits::default()
@@ -2972,7 +3068,7 @@ fn load_fragment(sandbox: &Sandbox, spec: &str) -> Result<Fragment> {
 /// and nothing downstream can take them apart, so the boundary has to be
 /// handed in rather than inferred. See
 /// `RECORD/2026-09-19.fragments-by-reference.completed.md` §Two things.
-fn grounded_spans(code: &[Fragment], by_hand: usize) -> Vec<protocol::Grounding> {
+pub(crate) fn grounded_spans(code: &[Fragment], by_hand: usize) -> Vec<protocol::Grounding> {
     code.iter()
         .enumerate()
         .map(|(at, fragment)| protocol::Grounding {
@@ -3231,7 +3327,26 @@ pub async fn run() -> Result<()> {
     // Before everything else, and reading no policy file: the worker is handed
     // its sandbox with every call, because the paths a host resolved are not
     // the paths this side has.
+    if let Command::Code {
+        url,
+        auth_token_file,
+        folder,
+        provider,
+        model,
+    } = command
+    {
+        return code::run(code::Options {
+            url,
+            auth_token_file,
+            folder,
+            provider,
+            model,
+        })
+        .await;
+    }
+
     if let Command::Worker { commands } = &command {
+        agent_core::sandbox::is_a_worker();
         return serve_stdio(
             std::sync::Arc::new(Tools::standard()),
             commands.clone(),
@@ -3386,6 +3501,7 @@ pub async fn run() -> Result<()> {
         store,
         no_store,
         no_log,
+        until_stdin_closes,
         sandbox_args,
         provider,
         backend,
@@ -3492,6 +3608,13 @@ pub async fn run() -> Result<()> {
                 Default::default(),
                 Default::default(),
             ),
+        };
+        let server = match until_stdin_closes {
+            true => {
+                stop_when_stdin_closes();
+                Default::default()
+            }
+            false => server,
         };
         // `[server]`, under the flags and the `LUU_*` variables. A file that
         // did not load says nothing here, and the address decides as it
@@ -3663,6 +3786,9 @@ pub async fn run() -> Result<()> {
         prune_behind,
         prune_results,
         fold_behind,
+        system_file,
+        describe_tools,
+        remind_repeats,
         temperature,
         seed,
         map_tokens,
@@ -3678,7 +3804,30 @@ pub async fn run() -> Result<()> {
         unreachable!("serve and tools are handled above");
     };
 
-    let agency = sandbox_args.resolve().await?;
+    // First, so a wrong path costs nothing: no engine started, no model loaded.
+    let arm = agent_core::record::Arm {
+        system: system_file.as_deref().map(text_from).transpose()?,
+        descriptions: describe_tools
+            .iter()
+            .map(|spec| {
+                let (name, path) = spec
+                    .split_once('=')
+                    .with_context(|| format!("--describe-tool {spec}: want NAME=PATH"))?;
+                Ok((name.to_string(), text_from(path.as_ref())?))
+            })
+            .collect::<Result<_>>()?,
+        remind_repeats,
+    };
+    let tools = arm
+        .descriptions
+        .iter()
+        .try_fold(sandbox_args.tools(), |tools, (name, text)| {
+            tools.describe(name, text.as_str())
+        })
+        .map_err(anyhow::Error::msg)?;
+    let mut agency = sandbox_args.resolve().await?;
+    agency.tools = std::sync::Arc::new(tools);
+    agency.limits = agency.limits.reminding_repeats(arm.remind_repeats);
 
     // One prompt, or a file of them: a script is what makes a multi-turn run
     // repeatable, and a baseline that cannot be re-run is not a baseline.
@@ -3755,6 +3904,7 @@ pub async fn run() -> Result<()> {
                 // `RECORD/2026-09-22.an-authority-a-model-is-told.completed.md`.
                 &crate::provider::AuthorityNotes::default(),
                 resolved.tool_calls,
+                &arm,
                 started_at,
             )
             .await?,
@@ -3787,7 +3937,10 @@ pub async fn run() -> Result<()> {
     }
     let tool_calls = resolved.tool_calls;
     let mut context = agency
-        .with_tools(AgentContext::new(SYSTEM), tool_calls)
+        .with_tools(
+            AgentContext::new(arm.system.as_deref().unwrap_or(SYSTEM)),
+            tool_calls,
+        )
         .with_map(map.render());
     // Built once, before the first turn — a constraint compiled per call
     // would cost the compile every turn for a value that is the same every

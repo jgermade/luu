@@ -1,0 +1,1 @@
+Read a UTF-8 text file, in place of cat. Returns the text with no line numbers added.

@@ -13,17 +13,19 @@
   // dialog that starts a session, and a session copies the lists it starts
   // with: a rename or a delete here reaches the next session, never one that
   // is running or in the history.
-  const [{ loadPolicies, savePolicies, loadProjectGrants, removeProjectGrant }, TextInput, Select, Button, SaveButton] = await C79.importAll([
+  const [{ loadPolicies, savePolicies, loadProjectGrants, removeProjectGrant }, { ui }, TextInput, Select, Checkbox, Button, SaveButton] = await C79.importAll([
     "@web/lib/policies.js",
+    "@web/lib/ui.js",
     "@web/theme/default/components/text-input.html",
     "@web/theme/default/components/select.html",
+    "@web/theme/default/components/checkbox.html",
     "@web/theme/default/components/button.html",
     "@web/components/save-button.html",
   ])
 
   const KINDS = [
     { key: "shell", label: "Shell", what: "Programs run_command may run, by name. One in neither zone is asked of you.", placeholder: "a program" },
-    { key: "network", label: "Network", what: "Hosts a command may reach — *.a.host for its subdomains, * for any. A plan may be given others at the gate.", placeholder: "a host, or *" },
+    { key: "network", label: "Network", what: "Hosts a command may reach — *.a.host for its subdomains, * for any. localhost lets it open ports and reach only its own: a server and its tests. A plan may be given other hosts at the gate.", placeholder: "a host, * or localhost" },
     { key: "files", label: "Files", what: "Paths beyond the working directory's own read, relative to it, and how far each may be used. A write anywhere else in it is asked of you.", placeholder: "a path" },
   ]
   const ZONES = [
@@ -39,6 +41,11 @@
     { value: "read-write", label: "read-write" },
   ]
 
+  // What a refusal asked to change, taken once: see `ui.policyFix`.
+  const asked = ui.policyFix
+  ui.policyFix = null
+  let filled = null
+
   let view = null
   let draft = null
   let error = ""
@@ -52,6 +59,7 @@
     if (!result.ok) return (error = result.error)
     view = result.view
     draft = copy(view)
+    if (asked) fill(asked)
   })
 
   // What a person allowed *always in this project*, answering a held call:
@@ -116,8 +124,47 @@
     if (!entriesOf(kind, name, zone).some(same)) setZone(kind, name, zone, [...entriesOf(kind, name, zone), entry])
     typing = { ...typing, [key]: "" }
   }
+  // `git = true` in a shell list, and no key where it is not.
+  const setGit = (name, on) => {
+    const list = { ...draft.shell[name] }
+    if (on) list.git = true
+    else delete list.git
+    draft = { ...draft, shell: { ...draft.shell, [name]: list } }
+  }
   const drop = (kind, name, zone, index) =>
     setZone(kind, name, zone, entriesOf(kind, name, zone).filter((_, i) => i !== index))
+
+  // ---- from a refusal --------------------------------------------------------
+  //
+  // *Add to the policy* on a refused call: the change made in the draft, on
+  // the list the session copied, and left for a person to look at and save.
+  // A session on the empty list, or on one renamed or deleted since, gets a
+  // new list with it, its name being typed.
+  const fill = fix => {
+    const { kind, op, zone, entry, label } = fix
+    const found = fix.list && draft[kind][fix.list] ? fix.list : null
+    const same = e => (typeof e === "string" ? e : e.path) === (typeof entry === "string" ? entry : entry.path)
+    const at = found ? entriesOf(kind, found, zone).find(same) : undefined
+    // The list was edited since the session copied it, and says it already.
+    const done = op === "drop" ? at === undefined
+      : at !== undefined && (typeof entry === "string" || at.access === entry.access || at.access === "read-write")
+    if (!view.editable || done) {
+      filled = { ...fix, list: found, done, made: false }
+      return
+    }
+    let name = found
+    if (op === "drop") setZone(kind, name, zone, entriesOf(kind, name, zone).filter(e => !same(e)))
+    else {
+      if (!name) name = newList(kind)
+      // A program cannot be in both zones: the loader refuses the file.
+      if (kind === "shell") setZone(kind, name, "deny", entriesOf(kind, name, "deny").filter(e => !same(e)))
+      setZone(kind, name, zone, [...entriesOf(kind, name, zone).filter(e => !same(e)), entry])
+    }
+    filled = { ...fix, list: name, label, done: false, made: !found }
+    requestAnimationFrame(() =>
+      document.querySelector(".policies-pane .list.filled")?.scrollIntoView({ block: "nearest" }))
+  }
+  const isFilled = (kind, name) => !!filled && !filled.done && filled.kind === kind && filled.list === name
 
   // ---- naming ----------------------------------------------------------------
   //
@@ -135,6 +182,7 @@
     const lists = {}
     for (const name of Object.keys(draft[kind])) lists[name === from ? to : name] = draft[kind][name]
     draft = { ...draft, [kind]: lists }
+    if (isFilled(kind, from)) filled = { ...filled, list: to }
     renaming = null
   }
   const newList = kind => {
@@ -142,6 +190,7 @@
     for (let n = 2; draft[kind][name]; n++) name = `new-${n}`
     draft = { ...draft, [kind]: { ...draft[kind], [name]: {} } }
     startRename(kind, name)
+    return name
   }
   const remove = (kind, name) => {
     const lists = { ...draft[kind] }
@@ -151,6 +200,7 @@
 
   // ---- saving ----------------------------------------------------------------
   const save = async () => {
+    const sent = JSON.stringify(draft)
     const result = await savePolicies(draft)
     if (!result.ok) {
       error = result.error
@@ -158,13 +208,17 @@
     }
     error = ""
     view = result.view
-    draft = copy(view)
+    // What was typed while it was being written is not in the answer: it stays
+    // in the draft, still to be saved.
+    if (JSON.stringify(draft) === sent) draft = copy(view)
+    filled = null
     return true
   }
   const discard = () => {
     draft = copy(view)
     error = ""
     renaming = null
+    filled = null
   }
 
 </script>
@@ -186,6 +240,13 @@
   <p :if="!loading &amp;&amp; !draft" class="error">{{ error || "The policies could not be read." }}</p>
   <p :if="draft &amp;&amp; !editable" class="caveat small">Read-only: a person at this machine, or on a server with users an admin or an owner, edits its config.toml.</p>
 
+  <div :if="draft &amp;&amp; filled" class="from-refusal small" role="status">
+    <p :if="filled.done">The list already says it: <code>{{ filled.label }}</code> {{ filled.op === "drop" ? "is no longer denied" : "is allowed" }} in {{ filled.list ? `[${filled.kind}.${filled.list}]` : "the file" }}. The session keeps the copy it started with; a new one takes the list as it is.</p>
+    <p :if="!filled.done &amp;&amp; !editable">From a refusal: <code>{{ filled.label }}</code> would {{ filled.op === "drop" ? "leave deny" : "go into allow" }}, and you may not edit these lists.</p>
+    <p :if="!filled.done &amp;&amp; editable &amp;&amp; filled.op === 'drop'">From a refusal: <code>{{ filled.label }}</code> is out of deny in <code>[{{ filled.kind }}.{{ filled.list }}]</code>, so it is asked of you. Not written until you save, and this session keeps the lists it started with: a new one gets it.</p>
+    <p :if="!filled.done &amp;&amp; editable &amp;&amp; filled.op === 'add'">From a refusal: <code>{{ filled.label }}</code> is in allow in <code>[{{ filled.kind }}.{{ filled.list }}]</code>{{ filled.made ? ", a new list" : "" }}. Not written until you save, and this session keeps the lists it started with: a new one {{ filled.made ? "started on this list " : "" }}gets it.{{ filled.kind === "files" ? " The path has to exist when that session starts, and a draft still asks before it writes." : "" }}</p>
+  </div>
+
   <section :if="draft" :each="kind in KINDS" :key="kind.key" class="pane-group kind" :data-kind="kind.key">
     <div class="kind-head">
       <h3>{{ kind.label }}</h3>
@@ -195,7 +256,7 @@
     </div>
     <p :if="!namesOf(kind.key).length" class="dim small">No [{{ kind.key }}.*] list yet.</p>
     <div class="lists">
-      <article :each="name in namesOf(kind.key)" :key="kind.key + ':' + name" class="list" :data-list="name">
+      <article :each="name in namesOf(kind.key)" :key="kind.key + ':' + name" class="list" :class.filled="isFilled(kind.key, name)" :data-list="name">
         <header>
           <code :if="!(renaming &amp;&amp; renaming.kind === kind.key &amp;&amp; renaming.from === name)" class="name">[{{ kind.key }}.{{ name }}]</code>
           <span :if="renaming &amp;&amp; renaming.kind === kind.key &amp;&amp; renaming.from === name" class="rename">
@@ -229,6 +290,11 @@
             </span>
             <span :if="!editable &amp;&amp; !entriesOf(kind.key, name, zone.key).length" class="dim">—</span>
           </span>
+        </div>
+        <div :if="kind.key === 'shell'" class="git">
+          <Checkbox :model="!!draft.shell[name].git" label="git from this machine" :disabled="!editable"
+                    @change="setGit(name, $event.detail)" />
+          <span class="dim small">Commits are asked as a write is; each fetch and push is asked, and uses your git credentials, which the container never sees. In a container this is the only way to commit: <code>.git</code> is read-only there.</span>
         </div>
       </article>
     </div>
@@ -271,6 +337,13 @@
   .grow { flex: 1; }
   .error { color: var(--luu-bad); }
   .caveat { color: var(--luu-warn); margin: 0; }
+  .from-refusal {
+    padding: .5rem .7rem; border-radius: 8px;
+    border: 1px solid var(--luu-accent); background: var(--luu-surface);
+    overflow-wrap: anywhere;
+  }
+  .from-refusal p { margin: 0; }
+  .list.filled { border-color: var(--luu-accent); }
   .kind-head { display: flex; align-items: baseline; gap: .6rem; }
   .kind-head h3 { margin: 0; }
   .lists { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: var(--luu-space-3); }
@@ -285,6 +358,7 @@
   .name { font-size: 12px; font-weight: 600; }
   .rename { display: flex; flex-direction: column; gap: .15rem; }
   .zone { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: .5rem; align-items: start; }
+  .git { display: grid; gap: .15rem; margin-top: .35rem; }
   .zone-name { font-size: 12px; font-weight: 600; padding-top: .25rem; cursor: help; }
   .zone-name.allow { color: var(--luu-ok); }
   .zone-name.deny { color: var(--luu-bad); }

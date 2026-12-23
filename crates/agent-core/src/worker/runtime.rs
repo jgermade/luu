@@ -328,6 +328,11 @@ pub struct WorkerSpec {
     /// the claim, luu's pod, the labels. `None` for every other runtime. See
     /// [`super::kubernetes::Kube`].
     pub kube: Option<super::kubernetes::Kube>,
+    /// A folder of the base mounted again, read-only, over itself: the
+    /// project's `.git`. The
+    /// one way to hold a command to it, since Landlock only adds. See
+    /// `RECORD/2026-12-22.git-from-the-host.WIP.md`.
+    pub guarded: Option<PathBuf>,
 }
 
 impl WorkerSpec {
@@ -343,6 +348,7 @@ impl WorkerSpec {
             user: current_user(),
             home: std::env::var_os("HOME").map(PathBuf::from),
             kube: None,
+            guarded: None,
         }
     }
 
@@ -389,6 +395,11 @@ impl WorkerSpec {
 
     pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
+        self
+    }
+
+    pub fn with_guarded(mut self, guarded: Option<PathBuf>) -> Self {
+        self.guarded = guarded;
         self
     }
 
@@ -489,6 +500,7 @@ impl WorkerSpec {
                     home: self.home.as_deref(),
                     user: self.user,
                     network: self.network,
+                    guarded: self.guarded.as_deref(),
                     args: worker_args("luu".to_string()),
                 })
                 .map_err(RuntimeError::Kube);
@@ -517,9 +529,15 @@ impl WorkerSpec {
             "-i".to_string(),
             "--mount".to_string(),
             format!("type=bind,source={base},target={base}"),
-            "--workdir".to_string(),
-            base,
         ]);
+        if let Some(guarded) = &self.guarded {
+            let guarded = guarded.display();
+            argv.extend([
+                "--mount".to_string(),
+                format!("type=bind,source={guarded},target={guarded},readonly"),
+            ]);
+        }
+        argv.extend(["--workdir".to_string(), base]);
         // Fixed for the container's whole life, and only where the runtime can
         // say it. `Runtime::cannot` is what reports the gap where it cannot.
         if !self.network && self.runtime.cannot().is_none() {
@@ -790,6 +808,28 @@ mod tests {
         assert_eq!(
             argv[0], "podman",
             "the runtime is the program, nothing else"
+        );
+    }
+
+    /// Over the base's own mount, so after it.
+    #[test]
+    fn a_guarded_folder_is_mounted_again_read_only() {
+        let argv = spec(Runtime::Docker)
+            .with_guarded(Some("/home/you/project/.git".into()))
+            .argv(&[])
+            .unwrap();
+        let mounts: Vec<&String> = argv
+            .iter()
+            .zip(&argv[1..])
+            .filter(|(flag, _)| *flag == "--mount")
+            .map(|(_, mount)| mount)
+            .collect();
+        assert_eq!(
+            mounts,
+            [
+                "type=bind,source=/home/you/project,target=/home/you/project",
+                "type=bind,source=/home/you/project/.git,target=/home/you/project/.git,readonly",
+            ]
         );
     }
 

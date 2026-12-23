@@ -229,9 +229,10 @@ mod tests {
             30,
         )
         .expect("spawned");
-        until(&mut pty, "IS-A-TTY").await;
-        // The size it was opened at is the size the command reads.
-        until(&mut pty, "30 100").await;
+        // Waited for once: the two lines may come in one chunk, and a second
+        // wait would never see what the first one had already taken.
+        let seen = until(&mut pty, "30 100").await;
+        assert!(seen.contains("IS-A-TTY"), "{seen:?}");
         pty.write(b"hola\n".to_vec());
         until(&mut pty, "got:hola").await;
         // And then it exits, which closes the output.

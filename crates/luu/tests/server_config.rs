@@ -8,13 +8,6 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the workspace root")
-}
-
 fn scratch() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -27,7 +20,7 @@ fn scratch() -> PathBuf {
 fn luu(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_luu"));
     command
-        .current_dir(root())
+        .current_dir(home)
         .env("LUU_HOME", home)
         .env_remove("LUU_BIND")
         .env_remove("LUU_EXPOSURE")

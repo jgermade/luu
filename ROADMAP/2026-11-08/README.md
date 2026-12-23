@@ -29,7 +29,7 @@ of its strikes.
 
 Narrowed and carried: 49, 50, 51 and 55. Carried, some with a line added: 1,
 3, 4, 7, 12, 13, 16, 21, 28, 29, 30, 35, 36, 37, 39 to 48, 52, 53, 54, 62, 63,
-71 and 72. New rows continue from 73 (74 to 79 were added since).
+71 and 72. New rows continue from 73 (74 to 80 were added since).
 
 **Numbers are carried, not reassigned.** [`luu-design.md`](../../luu-design.md)
 names item 12 by number, and a number that moves between revisions is a link
@@ -40,7 +40,7 @@ that lies.
 Built on `claude/admiring-sagan-k1wri6` since this revision was cut: rows 7,
 21, 43, 44, 45, 52, 54, 72(a)(b)(c) and 73 — each struck in place below, with
 its record. **Next, on a new branch and session: row 51.** Read
-[`five-decisions`](../../RECORD/2026-11-09.five-decisions.WIP.md) §*where 51
+[`five-decisions`](../../RECORD/2026-11-09.five-decisions.completed.md) §*where 51
 stands* first: it lists what 51 touches and the one question to ask before
 building. After it, what is left without a machine is row 29; everything else
 waits on machine 3 (rows 36, 38 — now with `--fold-behind` arms — 39, 40, 41,
@@ -52,6 +52,16 @@ the server's own policy file goes too — and built:
 [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md).
 What it leaves is in rows 50, 51 and 76. Without a machine there is now row
 29, row 50's CLI half, and row 51's *Add to the policy*.
+
+**Since, on `claude/nifty-ritchie-dt1yfh` (2026-12-22): row 51 is built and
+struck**
+([`add-to-the-policy`](../../RECORD/2026-12-22.add-to-the-policy.completed.md)),
+and row 80 is new. **Next, in a new session from `main` and on machine 3: row
+80**, from *Picking up* in
+[`a-program-through-the-page`](../../RECORD/2026-12-22.a-program-through-the-page.WIP.md).
+It leaves a model server on that box, which is what rows 79, 38 and 36 wait
+for, though not the same server: those name their own model and window. Without
+a machine there is row 29 and row 50's CLI half.
 
 ## The calibration finding: the order said A, and the work went to I
 
@@ -119,7 +129,7 @@ Every run is on a server started with one slot (`-np 1`), for the reason
 | ~~7~~ | ~~**Drift under a tool's own name**: wants `avoid_until_forced` once per tool name~~ *Built 2026-11-09*: one Aho-Corasick automaton for the trigger and every `` ```<tool> ``, the latter never completed. The grammar arm's probe has not been re-run on a server — [`a-tool-s-own-fence-is-never-typed`](../../RECORD/2026-11-09.a-tool-s-own-fence-is-never-typed.completed.md) | ~~nothing~~; the run wants machine 3 | [`what-constrain-does`](../../RECORD/2026-09-14.what-constrain-does.completed.md) §Still open |
 | 29 | **The tally has no denominator and no opinion**, plus drafts approved against drafts folded, and how often the floor refuses | nothing | [`one-counting-surface`](../../RECORD/2026-09-19.one-counting-surface.completed.md), [`what-an-unapproved-turn-may-reach`](../../RECORD/2026-09-21.what-an-unapproved-turn-may-reach.completed.md) §Still open |
 | ~~21~~ | ~~**A window that no longer fits is absorbed in silence**: make it visible, not configurable~~ *Built 2026-11-09*: a fourth rung, *fold behind*, which says itself in the chat — [`fold-behind`](../../RECORD/2026-11-09.fold-behind.completed.md). Off until row 38 measures it | ~~a design argument~~ | [`the-window-rules-are-a-session-fact`](../../RECORD/2026-09-18.the-window-rules-are-a-session-fact.completed.md) §6th |
-| 30 | **Whether a draft's fold is worth its summary** — *Decided 2026-11-09*: by real runs, nothing built first — [`five-decisions`](../../RECORD/2026-11-09.five-decisions.WIP.md) §30 | a design argument | [`every-turn-belongs-to-a-job`](../../RECORD/2026-09-20.every-turn-belongs-to-a-job.completed.md) §Still open |
+| 30 | **Whether a draft's fold is worth its summary** — *Decided 2026-11-09*: by real runs, nothing built first — [`five-decisions`](../../RECORD/2026-11-09.five-decisions.completed.md) §30 | a design argument | [`every-turn-belongs-to-a-job`](../../RECORD/2026-09-20.every-turn-belongs-to-a-job.completed.md) §Still open |
 | 28 | **The two keys by content, and the migration they cost**. Ordered, not scheduled | rule A reaching more than spans | [`the-window-rules-are-a-session-fact`](../../RECORD/2026-09-18.the-window-rules-are-a-session-fact.completed.md) §sixth, §eleventh |
 
 **Section C — the gate.** ~~43 still leads, because it may be a sandbox defect.~~ 43 was one, though not the one it named: [`one-site-chooses-what-holds-a-turn`](../../RECORD/2026-11-09.one-site-chooses-what-holds-a-turn.completed.md). 44 and 45 followed it the same day; 12 is what is left, and waits on its field.
@@ -140,8 +150,9 @@ section (above).
 | 16 | **Rotating and revoking an approval key**, and nothing signs a *recording*. Also: **whether a passkey login signs approvals**, carried by [`passkeys`](../../RECORD/2026-11-05.passkeys.completed.md) | a fleet bigger than one room | [`signed-approvals`](../../RECORD/2026-09-04.signed-approvals.completed.md) §Still open |
 | 75 | **Strata, measured as a provider before it is an engine**: row 38's corpus on machine 4 — usage, native calls, its window, a real model on a real card. ~~`kind = "strata"` only if that pays~~ *Built first, on request, 2026-11-09*: luu's own copy from its manifest, SHA-256 and signed feed, `strata serve --profile` as a child, its installed run configs as the models — what is left is the run | a run on machine 4 | [`strata-as-an-engine`](../../RECORD/2026-11-08.strata-as-an-engine.WIP.md) |
 | 77 | **kiri, measured before it is a name**: Docker's CLI on kiri's context, the seven flags the worker needs, and the VM's resident memory beside a model against Docker Desktop's. `Runtime::Kiri` only if that pays | a run on machine 1 or 2 | [`kiri-as-a-runtime`](../../RECORD/2026-12-13.kiri-as-a-runtime.WIP.md) |
-| 78 | **Whether any instruction earns its tokens in `SYSTEM`**: a catalogue of the kinds other products' prompts give (read, never copied), luu's own sentence for each one a known failure points at, ≤ 150 tokens in all, each run one flag apart with `--system-file`. Rides with row 38 | the catalogue; then machine 3 | [`leaked-prompts-as-a-reference`](../../RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md) |
-| 79 | **Qwen 4 on machine 3**: which model and format first, then the tool-call probe fenced and native, then an arm of rows 38 and 36 beside the model they name | which model; machine 3 | [`qwen-4-on-machine-3`](../../RECORD/2026-12-13.qwen-4-on-machine-3.WIP.md) |
+| 78 | **Whether any instruction earns its tokens in `SYSTEM`**: a catalogue of the kinds other products' prompts give (read, never copied), luu's own sentence for each one a known failure points at, ≤ 150 tokens in all, each run one flag apart with `--system-file`. Rides with row 38. For the *tools*, DeepSeek's published harness (MIT) is read beside luu's: a read that says where it stopped comes first. *The catalogue is written, 2026-12-22*: eighteen kinds over sixteen products, four with a failure behind them, and for three of those the tool or the transport may be the better place. *The four sentences and `chat --system-file` are built, the same day*: 60 tokens, predictions written, nothing run. So are the two rivals they are held against, off by default: `--remind-repeats`, and `--describe-tool` for a clause in `read_file`'s description | machine 3 | [`leaked-prompts-as-a-reference`](../../RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md) |
+| 79 | **Qwen 4 on machine 3**: `Qwen4-35B-A3B`, the only open one, then the tool-call probe fenced and native, then an arm of rows 38 and 36 beside the model they name | machine 3 | [`qwen-4-on-machine-3`](../../RECORD/2026-12-13.qwen-4-on-machine-3.WIP.md) |
+| 80 | **A program written by a local model through the page**, on machine 3: `scripts/ui.mjs` drives the page, `scripts/ui-program.sh` serves an empty project, three prompts, fifteen checks. Rehearsed on hosted copies: Nemotron 3.5 Lightning and Inkling 2 Mini each passed all fifteen. A web page with its backend (`ui-program/web.md`) passed its eight after 28 prompts, 725 words, and was made again to look right in 14 more. A command may have ports of its own since (`localhost` in a network list), so the model runs its own server's tests; held in Docker, to be tried on the Mac | machine 3 | [`a-program-through-the-page`](../../RECORD/2026-12-22.a-program-through-the-page.WIP.md) |
 
 **Section E — what a session may do: policies and grants.** The section heads
 in *italics* are in
@@ -154,11 +165,12 @@ in *italics* are in
 | 48 | **A grant per host, once or for the session** | row 47 | *step 2's decisions*, 2 |
 | 49 | **The seam carries the outcome, not the policy**: `{ cmd, paths, network, limits }`, the files list as mounts, and a files `deny` held. *Narrowed*: the folder as the session's base was built 2026-10-30 ([`sessions-side-by-side`](../../RECORD/2026-10-30.sessions-side-by-side.completed.md) step 3) | nothing | *decided, and where every file lives* §2, §4 |
 | 50 | **The working directory stops deciding**: its `luu.toml` only with `--sandbox`, and `.luu/policy.toml` as a suggestion adopted with its hash. *Narrowed*: `[approvals]` moved to luu's config on 2026-10-30 ([`a-session-carries-its-policies`](../../RECORD/2026-10-30.a-session-carries-its-policies.completed.md) step 4) *Narrowed again 2026-11-10*: `serve` reads no policy file at all — not `./luu.toml`, and `--sandbox` is refused there. What is left is the one-shots: `luu chat`, `tools`, `map` and `select` naming lists of the instance (`--shell`, `--network`, `--files`) in place of `--sandbox FILE` and `./luu.toml`, and with them every recipe in `AGENTS.md`, `scripts/container-check.sh` and `make-fixtures.sh` | the recipes rewritten with it | *decided, and where every file lives* §3, §6; [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md) §Still open |
-| 51 | ~~**Environments and postures go** (decided 2026-11-09, B)~~ *Built 2026-11-10*, and the server's own policy file with them, as answered: `[posture.*]` and `[environment.*]` do not load, every session of `serve` is a runtime and three lists it copied, the first one included — [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md). **Left**: a refusal's *Add to the policy* | nothing | *decided* §1; [`five-decisions`](../../RECORD/2026-11-09.five-decisions.WIP.md) §51 |
+| ~~51~~ | ~~**Environments and postures go** (decided 2026-11-09, B)~~ *Built 2026-11-10*, and the server's own policy file with them, as answered: `[posture.*]` and `[environment.*]` do not load, every session of `serve` is a runtime and three lists it copied, the first one included — [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md). ~~**Left**: a refusal's *Add to the policy*~~ *Built 2026-12-22*: a refused call opens Settings → Policies with the change filled in and unsaved — [`add-to-the-policy`](../../RECORD/2026-12-22.add-to-the-policy.completed.md) | ~~nothing~~ | *decided* §1; [`five-decisions`](../../RECORD/2026-11-09.five-decisions.completed.md) §51 |
 | ~~52~~ | ~~**Always: a grant for the project**~~ *Built 2026-11-09*: *Always in this project*, in luu's config by folder, listed and taken back in Settings → Policies — [`always-in-this-project`](../../RECORD/2026-11-09.always-in-this-project.completed.md) | ~~a decision~~ | *always is for later* |
 | 53 | **A yes that needs a signature** where `[approvals] required = true` | row 16 | [`a-refused-write-asks`](../../RECORD/2026-10-02.a-refused-write-asks.completed.md) §Still open |
 | ~~54~~ | ~~**The `--allow-*` flags add a second rule for a path, and the first answers**~~ *Done 2026-11-09*, in `Sandbox::new` rather than the flags: one root per path, the greater access. A plan with a file in both `files` and `writes` was read-only by the same defect — [`one-rule-per-path`](../../RECORD/2026-11-09.one-rule-per-path.completed.md) | ~~nothing~~ | *step 2a, built* |
 | 55 | **More than one call in a reply: the count.** Built 2026-10-25. What is left is the grounded scripts under `--tool-calls native`, with tool cards per step | the count | [`more-than-one-call-in-a-reply`](../../RECORD/2026-10-25.more-than-one-call-in-a-reply.completed.md) |
+| 82 | **Git as a tool that runs on the host**, so a container needs no credentials. ~~Read, commit, fetch, push~~ *Built 2026-12-22*, with `.git` read-only in every container. Left: a run with a real model, and one on the Mac | the M4 | [`git-from-the-host`](../../RECORD/2026-12-22.git-from-the-host.WIP.md) |
 | 76 | **Where `env` and `limits` live once no file carries them.** A session made from lists has had the default limits and no `env` since 2026-10-23; since 2026-11-10 that is every session of `serve`, a deployment's first one included, which had `TMPDIR` and `CARGO_HOME` from `deploy/luu.toml`. A fourth table, or keys of `[image.*]` | a design argument | [`a-session-is-a-runtime-and-three-lists`](../../RECORD/2026-11-10.a-session-is-a-runtime-and-three-lists.completed.md) §Still open |
 
 **Section F — the public luu, what is still owed.** Sections F to I of the last
@@ -173,6 +185,12 @@ leftover, and it says which row it comes from.
 | 72 | **Links' leftovers**: ~~(a) `[server] ssh` started without restarting `serve`; (b) a llama.cpp engine on the model a linked request names~~ *(a) and (b) done 2026-11-09*, [`a-linked-request-moves-the-engine`](../../RECORD/2026-11-09.a-linked-request-moves-the-engine.completed.md); ~~(c) `[host.*]` removed~~ *decided and done 2026-11-09, no compatibility*; (d) the links Service's LoadBalancer | (c) a decision; (d) row 62 | [`one-luu-to-another-over-ssh`](../../RECORD/2026-11-03.one-luu-to-another-over-ssh.completed.md) |
 | ~~73~~ | ~~**Sessions side by side, step 5**: before a session starts on a second local model, say what it will hold in memory. The record stays `WIP` until this is built~~ *Done 2026-11-09*: the dialog names what is loaded, what this would load and the weights together — [`a-second-local-model-warned`](../../RECORD/2026-11-09.a-second-local-model-warned.completed.md) | ~~nothing~~ | [`sessions-side-by-side`](../../RECORD/2026-10-30.sessions-side-by-side.completed.md) §4 |
 | 74 | **Proved on stand-ins, owed on the real thing**: a real authenticator's discoverable login (from 59; Chromium's virtual one would not answer it); the isolation run on the next release's own image layers (from 70); an admin's page clicked through (from 58) | an authenticator; a release | [`passkeys`](../../RECORD/2026-11-05.passkeys.completed.md), [`the-isolation-run-in-the-image`](../../RECORD/2026-11-04.the-isolation-run-in-the-image.completed.md), [`roles-in-the-page`](../../RECORD/2026-11-05.roles-in-the-page.completed.md) |
+
+**Section G — the terminal.** Asked for on 2026-12-22; it blocks nothing above and nothing above blocks it.
+
+| # | Item | Blocked on | Argued in |
+| --- | --- | --- | --- |
+| 81 | **`luu code`**: the conversation in a terminal, as a client of `luu serve` that starts one when there is none. ~~The conversation and its questions; `/new`, `/resume`, `/model`; a server with a token; Markdown, diffs, `@file` and the prompts before~~ *Built 2026-12-22*. Left: a server with users | nothing | [`luu-code`](../../RECORD/2026-12-22.luu-code.WIP.md) |
 
 ~~**Asked and not answered**: what the person saw of the phone's three slides,
 and whether held sideways~~. *Answered 2026-11-08*: always vertical. A phone

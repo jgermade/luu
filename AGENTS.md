@@ -15,6 +15,8 @@ there needs to say so and argue with it, not route around it.
 
 - [`luu-design.md`](luu-design.md) — the design as it stands **now**. It is
   rewritten as decisions change, so it always reads as the current answer.
+- [`examples/`](examples/) — programs a model wrote through luu's page, kept as
+  it left them. Not part of the build.
 - [`RECORD/`](RECORD/) — dated proposals and the reasoning behind them,
   **append-only**. It is how the current answer was arrived at, including the
   answers that were wrong first.
@@ -101,6 +103,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets     # CI runs this with RUSTFLAGS=-D warnings
 cargo fmt --all --check
 
+cargo run --bin luu -- code                           # a conversation in this terminal, asking what it may do
 cargo run --bin luu -- chat "hola"                    # one turn, mock backend, to stdout
 cargo run --bin luu -- chat "hola" --backend ollama   # against a local Ollama
 # and against anything OpenAI-compatible: llama-server, vLLM, LM Studio, a
@@ -283,8 +286,11 @@ echo '{"type":"approve_plan","job":2,"files":["Cargo.toml"]}' \
 #   [shell.rust]
 #   allow = ["cargo", "rustc", "git", "rg", "ls"]
 #   deny  = ["curl"]
+#   git   = true     # the `git` tool: commits, fetches and pushes from here
 #   [network.registries]
 #   allow = ["crates.io"]
+#   [network.local]
+#   allow = ["localhost"]   # ports of its own: a server and its tests
 #   [files.project]
 #   allow = [{ path = ".", access = "read-write" }]
 #   [image.dev]

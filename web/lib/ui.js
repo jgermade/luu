@@ -64,6 +64,9 @@ export const ui = $reactive({
   /// `{ name, tab }` — asked for from outside Settings: the engine's state
   /// in the chat's foot opens its output. `null` once taken.
   engineSheet: null,
+  /// What a refusal's *Add to the policy* opens Settings → Policies with,
+  /// filled in and not saved — `policyFix`'s answer. `null` once taken.
+  policyFix: null,
   /// The model the last switch left, while its feedback is on screen.
   switchedFrom: null,
   /// Which turn the inspection modal shows, or `null` when it is closed.
@@ -82,10 +85,12 @@ export const ui = $reactive({
   answered: [],
 })
 
-/// `sheet` is an engine's — `{ name, tab }` — for `engines`.
+/// `sheet` is an engine's — `{ name, tab }` — for `engines`, and what to
+/// change — `policyFix`'s answer — for `policies`.
 export function openSettingsAt(section, sheet = null) {
   ui.section = ["models", "appearance", "engines", "policies", "remote"].includes(section) ? section : "general"
   ui.engineSheet = section === "engines" ? sheet : null
+  ui.policyFix = section === "policies" ? sheet : null
   return openSettings()
 }
 
@@ -173,9 +178,9 @@ export function closePermissions() {
 /// first, with its exit, and Settings opens after. Opened at once, Settings
 /// unmounted the dialog mid-exit — the page mounts it only while Settings is
 /// closed — and it vanished.
-export async function permissionsToSettings(section) {
+export async function permissionsToSettings(section, sheet = null) {
   await closePermissions()
-  return openSettingsAt(section)
+  return openSettingsAt(section, sheet)
 }
 
 // ---- is the model actually there ------------------------------------------

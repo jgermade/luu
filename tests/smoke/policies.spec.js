@@ -256,6 +256,77 @@ test("a session is made from a runtime and three lists, and comes back made from
   expect(errors).toEqual([])
 })
 
+// A save is slow where the runtimes it asks about afterwards are, and nothing
+// stops a person typing meanwhile: the answer to the save is not the last word
+// on what they typed.
+test("an entry added while a save is on its way is kept, and is still to be saved", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${BASE}/index.html`)
+  await chooseFolder(page)
+  await page.click('.inspector .col-foot button[title="Settings"]')
+  await page.click('.modal .rail button:has-text("Policies")')
+  const pane = page.locator(".policies-pane")
+  const allow = pane.locator(".kind[data-kind='network'] .list[data-list='off'] .zone[data-zone='allow']")
+  const save = pane.locator(".section-actions button.save")
+  const before = file()
+
+  let answer = () => {}
+  const held = new Promise(resolve => { answer = () => resolve(undefined) })
+  await page.route("**/api/postures", async route => { await held; await route.continue() })
+  await allow.locator("input").fill("one.example")
+  await allow.locator("input").press("Enter")
+  await save.click()
+  await expect(save).toHaveClass(/busy/)
+  await allow.locator("input").fill("two.example")
+  await allow.locator("input").press("Enter")
+  await expect(allow.locator(".entry")).toHaveText(["one.example×", "two.example×"])
+  answer()
+  await expect(save).not.toHaveClass(/busy/)
+  await expect(allow.locator(".entry")).toHaveText(["one.example×", "two.example×"])
+  await expect(save).toContainText("1")
+  expect(file()).not.toContain("two.example")
+  await save.click()
+  await expect(save).toHaveClass(/saved/)
+  expect(file()).toContain("two.example")
+
+  writeFileSync(join(home, "config.toml"), before)
+})
+
+test("localhost in a network list is ports of its own, and not the network", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${BASE}/index.html`)
+  await chooseFolder(page)
+  await page.click('.inspector .col-foot button[title="Settings"]')
+  await page.click('.modal .rail button:has-text("Policies")')
+  const pane = page.locator(".policies-pane")
+  const allow = pane.locator(".kind[data-kind='network'] .list[data-list='off'] .zone[data-zone='allow']")
+  const save = pane.locator(".section-actions button.save")
+  const before = file()
+  await allow.locator("input").fill("localhost")
+  await allow.locator("input").press("Enter")
+  await save.click()
+  await expect(save).toHaveClass(/saved/)
+  expect(file()).toMatch(/\[network\.off\]\s*allow = \["localhost"\]/)
+
+  const made = await fetch(`${BASE}/api/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runtime: "host", lists: { network: "off" } }),
+  })
+  expect(made.ok).toBe(true)
+  const { posture } = await (await fetch(`${BASE}/api/settings`)).json()
+  expect(posture.network).toBe(false)
+  expect(posture.lists.network.name).toBe("off")
+  await page.goto(`${BASE}/index.html`)
+  await chooseFolder(page)
+  await page.getByRole("button", { name: "Permissions", exact: true }).click()
+  await page.getByRole("tab", { name: "Policies" }).click()
+  await expect(page.getByText("opens ports for itself").first()).toBeVisible()
+  await expect(page.getByText("reaches the network")).toHaveCount(0)
+
+  writeFileSync(join(home, "config.toml"), before)
+})
+
 test("the lists are edited in Settings and written to config.toml whole", async ({ page }) => {
   const errors = []
   page.on("pageerror", error => errors.push(`uncaught: ${error.message}`))
@@ -281,7 +352,7 @@ test("the lists are edited in Settings and written to config.toml whole", async 
   await expect(zone(tools, "allow").locator(".entry")).toHaveText(["ls×", "git×", "rg×"])
   await expect(save).toContainText("1")
   await save.click()
-  await expect(save).toBeDisabled()
+  await expect(save).toHaveClass(/saved/)
   // The file as the serialiser lays it out: three entries are one a line.
   expect(file()).toMatch(/\[shell\.tools\]\s*allow = \[\s*"ls",\s*"git",\s*"rg",?\s*\]/)
 
@@ -298,7 +369,7 @@ test("the lists are edited in Settings and written to config.toml whole", async 
   await registries.getByRole("button", { name: "Delete" }).click()
   await expect(registries).toHaveCount(0)
   await save.click()
-  await expect(save).toBeDisabled()
+  await expect(save).toHaveClass(/saved/)
   expect(file()).toContain("[shell.rust]")
   expect(file()).not.toContain("[shell.tools]")
   expect(file()).not.toContain("[environment.")

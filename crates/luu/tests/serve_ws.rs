@@ -4635,3 +4635,54 @@ async fn a_session_works_in_its_own_folder() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn a_prompt_takes_the_files_a_person_attached() {
+    let base = std::env::temp_dir().join(format!("luu-attached-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let base = base.canonicalize().unwrap();
+    std::fs::write(base.join("a.txt"), "first\nsecond\nthird\n").unwrap();
+    std::fs::write(base.join(".gitignore"), "b.txt\n").unwrap();
+    std::fs::create_dir_all(base.join(".git")).unwrap();
+    std::fs::write(base.join("b.txt"), "ignored").unwrap();
+    let outside = outside_the_floor();
+    let address = server_over_tree(&base, Access::Read).await;
+
+    let files = get(&address, "/api/workspace/files").await;
+    let named: Vec<&str> = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, [".gitignore", "a.txt"]);
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+        .await
+        .unwrap();
+    for file in ["gone.txt", outside.to_str().unwrap(), ".", "a.txt:9-10"] {
+        send(
+            &mut socket,
+            serde_json::json!({"type": "prompt", "text": "look", "files": [file]}),
+        )
+        .await;
+        let (refused, _) = until(&mut socket, "refused").await;
+        assert_eq!(refused["reason"], "attached", "{file}: {refused}");
+    }
+    send(
+        &mut socket,
+        serde_json::json!({"type": "prompt", "text": "look", "files": ["a.txt:2-2"]}),
+    )
+    .await;
+    let (grounded, _) = until(&mut socket, "grounded").await;
+    assert_eq!(
+        grounded["spans"],
+        serde_json::json!([{"spec": "a.txt:2-2", "origin": "attached"}])
+    );
+    until(&mut socket, "ended").await;
+    let prompt = get(&address, "/api/sessions/live/turns/1/prompt").await;
+    let text = prompt["text"].as_str().unwrap();
+    assert!(text.contains("second") && !text.contains("third"), "{text}");
+    let _ = std::fs::remove_dir_all(&base);
+}

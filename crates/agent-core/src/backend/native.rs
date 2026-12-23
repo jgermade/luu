@@ -98,8 +98,13 @@ pub fn messages(history: &[Message], arguments: Arguments) -> Vec<WireMessage> {
                 let answered = found.len();
                 let mut ids = Vec::with_capacity(found.len());
                 let mut wire_calls = Vec::with_capacity(found.len());
-                for call in found {
+                for mut call in found {
                     calls += 1;
+                    // Servers take an object and nothing else, and refuse the
+                    // whole conversation over one: every turn after it, too.
+                    if !call.arguments.is_object() {
+                        call.arguments = serde_json::json!({});
+                    }
                     let id = format!("call_{calls}");
                     ids.push(id.clone());
                     wire_calls.push(WireCall {
@@ -222,6 +227,17 @@ impl Calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_that_said_no_arguments_is_sent_with_none() {
+        let history = vec![
+            Message::user("look"),
+            Message::assistant("```tool\n{\"name\": \"list_dir\"}\n```"),
+            Message::user("[list_dir] ok\na"),
+        ];
+        let wire = messages(&history, Arguments::String);
+        assert_eq!(wire[1].tool_calls[0].function.arguments, "{}");
+    }
 
     #[test]
     fn a_step_becomes_tool_calls_and_a_tool_message() {

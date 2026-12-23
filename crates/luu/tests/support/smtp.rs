@@ -52,12 +52,18 @@ impl Inbox {
 }
 
 /// Starts it on a free port: `smtp://127.0.0.1:<port>`.
+///
+/// On a thread and a runtime of its own. A test that waits for a `luu` child
+/// blocks its own runtime, and the child may still be waiting for this server's
+/// answer to `QUIT`: on the test's runtime, each waits for the other for ever.
 pub async fn start() -> Inbox {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let sent = Arc::new(Mutex::new(Vec::new()));
     let kept = sent.clone();
-    tokio::spawn(async move {
+    let serve = async move {
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         while let Ok((stream, _)) = listener.accept().await {
             let kept = kept.clone();
             tokio::spawn(async move {
@@ -110,6 +116,13 @@ pub async fn start() -> Inbox {
                 }
             });
         }
+    };
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(serve)
     });
     Inbox {
         url: format!("smtp://127.0.0.1:{port}"),

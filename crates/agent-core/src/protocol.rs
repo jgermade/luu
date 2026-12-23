@@ -195,6 +195,8 @@ pub enum Refusal {
     /// Part of what was asked for is not granted by the policy file, which is
     /// the outer bound nobody may widen past.
     NotGranted,
+    /// A file attached to the prompt cannot be read by the turn it is for.
+    Attached,
     /// The client speaks a protocol or record format this host does not. Sent
     /// in answer to [`ClientMessage::Hello`], in either direction of mismatch:
     /// a newer client is the case this host cannot parse and an older one is
@@ -224,7 +226,15 @@ pub enum ClientMessage {
         format: u32,
     },
     /// Start a turn.
-    Prompt { text: String },
+    Prompt {
+        text: String,
+        /// Files a person attached to it, each `path` or `path:START-END`. Read
+        /// under what the turn may read, and fused into it as a selected span
+        /// is; one that cannot be read refuses the prompt. `grounded` says back
+        /// what went, as [`Origin::Attached`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+    },
     /// Stop the turn in flight. Cancelling when nothing is running is not an
     /// error — a client that raced the end of a turn did nothing wrong.
     Cancel,
@@ -990,7 +1000,9 @@ mod tests {
     fn a_client_prompt_parses_from_the_wire() {
         let parsed: ClientMessage =
             serde_json::from_str(r#"{"type":"prompt","text":"hola"}"#).unwrap();
-        assert!(matches!(parsed, ClientMessage::Prompt { text } if text == "hola"));
+        assert!(
+            matches!(parsed, ClientMessage::Prompt { text, files } if text == "hola" && files.is_empty())
+        );
     }
 
     #[test]

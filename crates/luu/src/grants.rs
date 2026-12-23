@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use agent_core::agent::{Ceiling, Escalation};
 use agent_core::protocol::{Grant, GrantKind, GrantScope};
 use agent_core::sandbox::{Authority, Enforcement, Sandbox};
-use agent_core::tools::{ToolCall, writes_one_path};
+use agent_core::tools::{ToolCall, git, writes_one_path};
 
 use crate::policies::Resolved;
 
@@ -94,6 +94,9 @@ pub struct DraftCeiling {
     /// What was allowed always in this project — `[project."<folder>"]` — as
     /// read when the turn began.
     project: BTreeSet<Grant>,
+    /// Inside an approved job, where the plan is what was approved: only what
+    /// no plan can say is asked, a fetch and a push.
+    in_a_job: bool,
 }
 
 impl DraftCeiling {
@@ -125,7 +128,14 @@ impl DraftCeiling {
                 .unwrap_or_default(),
             answers,
             project: BTreeSet::new(),
+            in_a_job: false,
         }
+    }
+
+    /// For a job's turn rather than a draft's.
+    pub fn in_a_job(mut self) -> Self {
+        self.in_a_job = true;
+        self
     }
 
     /// With what this project allows always. Asked after the session's own
@@ -138,10 +148,20 @@ impl DraftCeiling {
 
 impl Ceiling for DraftCeiling {
     fn escalate(&self, call: &ToolCall, refused_under: &Sandbox) -> Escalation {
+        // Every time: no answer for the session or the project covers what
+        // leaves this machine. See `agent_core::tools::git`.
+        if reaches_the_remote(call) {
+            return Escalation::Ask(self.wider.clone());
+        }
+        if self.in_a_job {
+            return Escalation::Refused;
+        }
         let Some(grant) = grant_for(call, refused_under.base()) else {
             return Escalation::Refused;
         };
         let wider = match grant.kind {
+            // `git`'s own writes, which its refusal says a person decides.
+            GrantKind::Write if call.name == "git" => self.wider.clone(),
             GrantKind::Write => {
                 // Refused for something other than where it writes: the same
                 // refusal under any sandbox, so nobody is asked. Nor is a write
@@ -211,6 +231,12 @@ impl Ceiling for DraftCeiling {
     }
 }
 
+/// Whether `call` is a fetch or a push.
+fn reaches_the_remote(call: &ToolCall) -> bool {
+    call.name == "git"
+        && git::Action::of(&call.arguments).is_ok_and(|action| action.reaches_the_remote())
+}
+
 /// Whether `target` — relative to the working directory — is under a denied
 /// path: the path itself or anything inside it.
 fn denied(paths: &[String], target: &str) -> bool {
@@ -240,6 +266,13 @@ pub fn grant_for(call: &ToolCall, base: &Path) -> Option<Grant> {
             kind: GrantKind::Command,
             target: agent_core::tools::install::APT.to_string(),
         }),
+        // A commit or a branch: the repository, whatever files it is made of.
+        "git" => git::Action::of(&call.arguments)
+            .is_ok_and(|action| action.writes_the_repository())
+            .then(|| Grant {
+                kind: GrantKind::Write,
+                target: ".git".to_string(),
+            }),
         "write_file" | "edit_file" => {
             let path = call.arguments.get("path")?.as_str()?;
             Some(Grant {
@@ -644,7 +677,7 @@ mod tests {
         policies.files.insert(
             "f".into(),
             crate::policies::FilesList {
-                deny: vec![".git".into()],
+                deny: vec!["keys".into()],
                 ..Default::default()
             },
         );
@@ -674,13 +707,64 @@ mod tests {
             Escalation::Ask(_)
         ));
         assert!(matches!(
-            ceiling.escalate(&write(".git/config"), &floor),
+            ceiling.escalate(&write("keys/id"), &floor),
             Escalation::Refused
         ));
         assert!(matches!(
             ceiling.escalate(&write("/etc/elsewhere"), &floor),
             Escalation::Refused
         ));
+    }
+
+    /// A commit is a write, and an answer for the session covers the next one.
+    /// A fetch and a push are asked every time, whatever was answered, and are
+    /// the only thing an approved job asks.
+    #[test]
+    fn a_push_is_asked_every_time_and_in_a_job_too() {
+        let root = scratch("git");
+        let (session, floor) = sandboxes(&root, &environment("[shell.s]\ngit = true"));
+        let git = |action: &str| {
+            call(
+                "git",
+                serde_json::json!({ "action": action, "paths": ["a"], "message": "m", "name": "n" }),
+            )
+        };
+        let answers = Answered::default();
+        let ceiling =
+            || DraftCeiling::new(&session, None, answers.clone(), Authority::Person(None));
+        for action in ["commit", "branch", "fetch", "push"] {
+            assert!(matches!(
+                ceiling().escalate(&git(action), &floor),
+                Escalation::Ask(_)
+            ));
+        }
+        assert_eq!(grant_for(&git("push"), &root), None);
+        let grant = grant_for(&git("commit"), &root).unwrap();
+        assert_eq!(grant.target, ".git");
+        answers.lock().unwrap().give(grant, true);
+        assert!(matches!(
+            ceiling().escalate(&git("commit"), &floor),
+            Escalation::Granted(_, GrantScope::Session)
+        ));
+        assert!(matches!(
+            ceiling().escalate(&git("push"), &floor),
+            Escalation::Ask(_)
+        ));
+
+        let job = session.clone().under(Authority::Plan(1));
+        assert!(matches!(
+            ceiling().in_a_job().escalate(&git("push"), &job),
+            Escalation::Ask(_)
+        ));
+        for refused in [
+            git("commit"),
+            call("run_command", serde_json::json!({ "argv": ["curl"] })),
+        ] {
+            assert!(matches!(
+                ceiling().in_a_job().escalate(&refused, &job),
+                Escalation::Refused
+            ));
+        }
     }
 
     /// A posture — a policy file — has no lists, so nothing is denied: a

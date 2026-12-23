@@ -244,7 +244,29 @@ use crate::trace::TraceMessage;
 /// **29: a step's `grant` may be `project`** — allowed always in this
 /// project (`protocol::VERSION` 14). See
 /// `RECORD/2026-11-09.always-in-this-project.completed.md`.
-pub const FORMAT: u32 = 29;
+///
+/// **30 carries `arm`**, what a `luu chat` was told to change for a
+/// comparison: the system text and the tool descriptions sent in place of
+/// luu's own, whole, because a file's name says nothing once the file is
+/// edited, and whether repeated calls were remarked on. Absent means none of
+/// it, in this format and every one before it. See `RECORD/2026-12-13.leaked-prompts-as-a-reference.WIP.md`.
+pub const FORMAT: u32 = 30;
+
+/// What one arm of a comparison changed, from `luu chat`'s flags. Each part is
+/// absent where the run used luu's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Arm {
+    /// `--system-file`: the system text, without the tool definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// `--describe-tool`: descriptions, by tool.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub descriptions: std::collections::BTreeMap<String, String>,
+    /// `--remind-repeats`: a call that repeats the one before it, with the same
+    /// result, says so in that result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remind_repeats: bool,
+}
 
 /// The posture a session ran under, as a recording names it.
 ///
@@ -340,6 +362,11 @@ pub struct Zones {
     pub allow: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<String>,
+    /// A shell list's only: the session has the `git` tool, which commits,
+    /// fetches and pushes from the person's machine. Absent is no. See
+    /// `RECORD/2026-12-22.git-from-the-host.WIP.md`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git: bool,
 }
 
 /// A files list: trees with their access, relative to the working directory.
@@ -506,16 +533,21 @@ pub enum RecordLine {
         /// runs under, when this session's config set anything. `None` in a
         /// stream written before format 18, for the same reason the three
         /// rules above are: inventing the field on the reader's behalf would
-        /// put a claim in a record the record never made.
+        /// put a claim in a record the record never made. Boxed for
+        /// [`Posture::composed`]'s reason.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        authority_draft: Option<AuthorityNote>,
+        authority_draft: Option<Box<AuthorityNote>>,
         /// The same, for a plan. See `authority_draft`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        authority_plan: Option<AuthorityNote>,
+        authority_plan: Option<Box<AuthorityNote>>,
         /// `"native"` when the tools travelled in the request's `tools` field;
         /// absent for the fenced transport. See [`FORMAT`] 19.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_calls: Option<String>,
+        /// What the run changed for a comparison; absent for a plain one. See
+        /// [`FORMAT`] 30. Boxed for [`Posture::composed`]'s reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arm: Option<Box<Arm>>,
         /// Unix milliseconds. Every later line is relative to this.
         started_at: u64,
     },
@@ -552,6 +584,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
+            arm: None,
             started_at: 1_700_000_000_000,
         };
         let token = RecordLine::Protocol {
@@ -745,6 +778,7 @@ mod tests {
             authority_draft: None,
             authority_plan: None,
             tool_calls: None,
+            arm: None,
             started_at: 1_700_000_000_000,
         };
         let arms =

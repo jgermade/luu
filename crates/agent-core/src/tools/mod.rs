@@ -20,10 +20,12 @@ use crate::sandbox::{Access, Sandbox, Verdict};
 
 pub mod command;
 pub mod fs;
+pub mod git;
 pub mod install;
 
 pub use command::RunCommand;
 pub use fs::{EditFile, ListDir, ReadFile, WriteFile};
+pub use git::Git;
 pub use install::Install;
 
 /// Tool output is capped rather than pruned. Pruning old results out of the
@@ -168,6 +170,27 @@ impl ToolOutcome {
         }
     }
 
+    /// Whether `other` told the model the same thing. The clock on a command is
+    /// left out: it differs every time and the model never sees it.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.output == other.output
+            && self.error == other.error
+            && self.verdict.allowed == other.verdict.allowed
+    }
+
+    /// Adds the line an identical call earns: `times` in a row, this one
+    /// counted. In the output, so what the model read is what the history
+    /// resends, the recording keeps and the page shows.
+    pub fn remind(&mut self, name: &str, times: u32) {
+        if !self.output.is_empty() && !self.output.ends_with('\n') {
+            self.output.push('\n');
+        }
+        self.output.push_str(&format!(
+            "[{name}] the same call and the same result, {times} times in a row: \
+             do something else, or answer"
+        ));
+    }
+
     /// How the result is rendered back into the conversation.
     ///
     /// Plain text and not JSON: a 7B pays for every token of a wrapper it did
@@ -291,6 +314,9 @@ pub trait Tool: Send + Sync {
 /// The tool set, and its rendering into the stable prefix.
 pub struct Tools {
     tools: Vec<Box<dyn Tool>>,
+    /// Descriptions sent in place of a tool's own, by tool. Empty but for a
+    /// run comparing two wordings: see [`Self::describe`].
+    described: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Tools {
@@ -304,7 +330,32 @@ impl Tools {
     /// prefix and the declaration order of a `vec!` is not a contract.
     pub fn new(mut tools: Vec<Box<dyn Tool>>) -> Self {
         tools.sort_by_key(|tool| tool.name());
-        Self { tools }
+        Self {
+            tools,
+            described: Default::default(),
+        }
+    }
+
+    /// Sends `text` as `name`'s description in place of its own, in both
+    /// transports. Refused for a tool that is not in the set: a run under a
+    /// misspelt name would be the plain one, called something else.
+    pub fn describe(mut self, name: &str, text: impl Into<String>) -> Result<Self, String> {
+        if self.get(name).is_none() {
+            return Err(format!(
+                "there is no tool called `{name}` to describe; the tools are {}",
+                self.names().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        self.described.insert(name.to_string(), text.into());
+        Ok(self)
+    }
+
+    /// What this run says `tool` does.
+    fn described<'a>(&'a self, tool: &'a dyn Tool) -> &'a str {
+        match self.described.get(tool.name()) {
+            Some(text) => text,
+            None => tool.description(),
+        }
     }
 
     pub fn standard() -> Self {
@@ -316,6 +367,13 @@ impl Tools {
             Box::new(RunCommand),
             Box::new(Install),
         ])
+    }
+
+    /// This set and one more tool, in its place by name.
+    pub fn with(mut self, tool: Box<dyn Tool>) -> Self {
+        self.tools.push(tool);
+        self.tools.sort_by_key(|tool| tool.name());
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -341,7 +399,7 @@ impl Tools {
             .iter()
             .map(|tool| crate::backend::ToolSpec {
                 name: tool.name().to_string(),
-                description: tool.description().to_string(),
+                description: self.described(tool.as_ref()).to_string(),
                 parameters: tool.parameters(),
             })
             .collect()
@@ -370,7 +428,7 @@ impl Tools {
             text.push_str(&format!(
                 "\n{} — {}\n{}\n",
                 tool.name(),
-                tool.description(),
+                self.described(tool.as_ref()),
                 serde_json::to_string(&tool.parameters())
                     .expect("a schema built from json! always serializes"),
             ));
@@ -546,6 +604,13 @@ fn first_call(text: &str) -> Option<(usize, usize, ToolCall)> {
         .min_by_key(|(start, _, _)| *start)
 }
 
+/// What tells a call from data where nothing else does. A web program's reply is
+/// full of `{"name": "Exercise"}`, and an object with a name and no `arguments`
+/// is that: only our own fence and the template's tag say *call* by themselves.
+fn says_arguments(call: &ToolCall) -> bool {
+    !call.arguments.is_null()
+}
+
 /// The earliest parseable ```` ```tool ```` or ```` ```json ```` block.
 fn fenced_first(text: &str) -> Option<(usize, usize, ToolCall)> {
     CALL_FENCES
@@ -553,7 +618,7 @@ fn fenced_first(text: &str) -> Option<(usize, usize, ToolCall)> {
         .filter_map(|tag| {
             let (open, body, close_end) = fenced_bounds(text, tag)?;
             let call = serde_json::from_str::<ToolCall>(body).ok()?;
-            Some((open, close_end, call))
+            (*tag == "tool" || says_arguments(&call)).then_some((open, close_end, call))
         })
         .min_by_key(|(open, _, _)| *open)
 }
@@ -736,7 +801,9 @@ fn bare_object_span(text: &str) -> Option<(usize, usize, ToolCall)> {
         .filter(|(i, c)| *c == '{' && bytes.get(i.wrapping_sub(1)).is_none_or(|b| *b != b'{'))
     {
         let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<ToolCall>();
-        if let Some(Ok(call)) = stream.next() {
+        if let Some(Ok(call)) = stream.next()
+            && says_arguments(&call)
+        {
             return Some((start, start + stream.byte_offset(), call));
         }
     }
@@ -763,6 +830,23 @@ mod tests {
         let call =
             parse_call("Sure. {\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}").unwrap();
         assert_eq!(call.name, "list_dir");
+    }
+
+    /// An API's answer, shown as an example. Four of these were run as calls, in
+    /// a session that wrote a web program.
+    #[test]
+    fn data_with_a_name_is_not_a_call() {
+        for text in [
+            "It answers:\n```json\n{\"name\": \"Exercise\", \"streak\": 1}\n```\n",
+            "```json\n{\"habits\":[{\"id\":1,\"name\":\"Exercise\"}]}\n```",
+            "`curl -d '{\"name\":\"Exercise\"}' localhost:3000/api/habits`",
+        ] {
+            assert_eq!(parse_call(text), None, "{text}");
+        }
+        let after = "```json\n{\"name\":\"Exercise\"}\n```\n\
+                     ```json\n{\"name\":\"list_dir\",\"arguments\":{}}\n```";
+        assert_eq!(parse_call(after).unwrap().name, "list_dir");
+        assert!(parse_call("```tool\n{\"name\":\"list_dir\"}\n```").is_some());
     }
 
     #[test]
@@ -845,6 +929,40 @@ mod tests {
             ["read_file", "list_dir", "run_command"],
             "the fence is third, not first"
         );
+    }
+
+    #[test]
+    fn two_results_say_the_same_when_the_model_reads_the_same() {
+        let ok = |output: &str| {
+            ToolOutcome::ok(
+                Verdict::allow("a rule", crate::sandbox::Applied::Process),
+                output,
+            )
+        };
+        assert!(ok("a").says_the_same(&ok("a")));
+        assert!(!ok("a").says_the_same(&ok("b")), "it changed");
+        let failed = ToolOutcome::failed(
+            Verdict::allow("a rule", crate::sandbox::Applied::Process),
+            "exited with 1",
+        );
+        assert!(!ok("").says_the_same(&failed));
+    }
+
+    /// Both transports, because each renders the descriptions on its own.
+    #[test]
+    fn a_described_tool_is_sent_under_that_description_and_no_other_is_touched() {
+        let plain = Tools::standard();
+        let own = plain.get("read_file").unwrap().description();
+        let told = Tools::standard().describe("read_file", "Look.").unwrap();
+        assert_eq!(
+            told.definitions(),
+            plain.definitions().replace(own, "Look.")
+        );
+        assert_eq!(
+            told.native_definitions(),
+            plain.native_definitions().replace(own, "Look.")
+        );
+        assert!(Tools::standard().describe("read_fil", "Look.").is_err());
     }
 
     #[test]

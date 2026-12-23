@@ -48,6 +48,9 @@ reqwest.workspace = true
 sha2.workspace = true
 # The other end of a host's socket, forwarded — `crate::hosts`.
 tokio-tungstenite.workspace = true
+# A conversation in a terminal — `crate::code`.
+crossterm.workspace = true
+unicode-width.workspace = true
 # The server's log. See `crate::log`.
 tracing.workspace = true
 # The code a user logs in with, by email — `crate::mail`.
