@@ -1,9 +1,9 @@
 // @ts-check
 import { expect, test } from "@playwright/test"
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { delimiter, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 /**
@@ -11,6 +11,10 @@ import { fileURLToPath } from "node:url"
  * temporary folder the draft already had, and where it does not reach, the
  * page says the call was denied and never that a person denied it.
  * See `RECORD/2026-12-22.a-program-through-the-page.WIP.md`.
+ *
+ * And it runs a program that lives in the home, as a Homebrew there does, in
+ * the folder the question names. See
+ * `RECORD/2026-12-23.a-yes-runs-the-program-it-names.completed.md`.
  */
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -50,14 +54,19 @@ test.beforeAll(async () => {
   outside = realpathSync(mkdtempSync(join(homedir(), ".luu-outside-")))
   const touch = call("run_command", { argv: ["touch", made] })
   const there = call("run_command", { argv: ["touch", "x"], cwd: outside })
+  // In a folder of the home that is on PATH and that no list names.
+  const program = join(outside, "luu-elsewhere")
+  writeFileSync(program, "#!/bin/sh\necho ran in \"$(pwd)\"\n")
+  chmodSync(program, 0o755)
+  const elsewhere = call("run_command", { argv: ["luu-elsewhere"], cwd: "scripts" })
   server = spawn(
     binary(),
     [
       "serve", "--bind", `127.0.0.1:${PORT}`, "--provider", "here", "--no-store",
       "--mock-delay-ms", "0",
-      ...[touch, there].flatMap(reply => ["--mock-reply", reply, "--mock-reply", "Done."]),
+      ...[touch, there, elsewhere].flatMap(reply => ["--mock-reply", reply, "--mock-reply", "Done."]),
     ],
-    { cwd: root, env: { ...process.env, LUU_HOME: home }, stdio: "pipe" },
+    { cwd: root, env: { ...process.env, LUU_HOME: home, PATH: `${outside}${delimiter}${process.env.PATH}` }, stdio: "pipe" },
   )
   let output = ""
   server.stdout?.on("data", chunk => (output += chunk))
@@ -113,4 +122,12 @@ test("a yes keeps the draft's scratch, and a refusal after it is nobody's no", a
   await expect(second).toContainText("no rule grants read")
   await expect(second).not.toContainText("by you")
   expect(existsSync(join(outside, "x"))).toBe(false)
+
+  await say("run the one in the home")
+  await expect(question).toContainText("in scripts")
+  await question.getByRole("button", { name: "Allow", exact: true }).click()
+  const third = page.locator("article.assistant .call").nth(2)
+  await expect(third.locator(".status")).toHaveText("allowed once")
+  await third.locator(".name").click()
+  await expect(third).toContainText(`ran in ${join(root, "scripts")}`)
 })

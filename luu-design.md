@@ -232,6 +232,11 @@ listed command the kernel refused too; `call_held` carries `unheld` — what wil
 and the card says so before the click, and the verdict names the gap after. What nobody
 answered is refused as before: the default still denies rather than run a child unheld. See
 [`RECORD/2026-10-27.a-yes-runs-what-the-kernel-cannot-hold.completed.md`](RECORD/2026-10-27.a-yes-runs-what-the-kernel-cannot-hold.completed.md).
+**And it runs the file the program is** (since 2026-12-23): one outside the system roots, as in
+a Homebrew under the home, was asked about and then refused. The yes grants execute on that one
+file, looked up on luu's `PATH`; the question says the folder a command names, and one that no
+yes would let it read is not asked about. On this machine only, not in a container. See
+[`RECORD/2026-12-23.a-yes-runs-the-program-it-names.completed.md`](RECORD/2026-12-23.a-yes-runs-the-program-it-names.completed.md).
 
 **What was granted and refused is read in one place, so the lists can start lax and be
 narrowed.** *Permissions*, a dialog from the shield in the chat's head. **Activity** is every

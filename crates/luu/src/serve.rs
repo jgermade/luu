@@ -5843,7 +5843,8 @@ async fn start_turn(app: Arc<App>, live: Arc<LiveSession>, prompt: String, files
                 live.grants.clone(),
                 Authority::Person(*draft),
             )
-            .with_project(project_grants(agency.sandbox.base()).await),
+            .with_project(project_grants(agency.sandbox.base()).await)
+            .on_this_machine(std::env::var_os("PATH").filter(|_| !agency.is_contained())),
         ),
         // In a job too, what no plan can say: a fetch and a push.
         Authority::Plan(_) if !app.approvers.required && agency.tools.get("git").is_some() => Some(
