@@ -44,6 +44,7 @@
     { snippet, snippetHtml, copySnippet, previewable, previewSnippet },
     { later },
     { isPhone },
+    { mentions, loadFiles, forgetFiles, mentionAt, matching, written, named, cutNote },
   ] = await C79.importAll([
     "@web/lib/store.js",
     "@web/lib/prefs.js",
@@ -76,6 +77,7 @@
     "@web/lib/snippet.js",
     "@web/lib/later.js",
     "@web/lib/phone.js",
+    "@web/lib/mentions.js",
   ])
   // What the page draws only when a person asks for it — every dialog, the
   // folder picker, the terminal panel — is asked for the first time it opens,
@@ -270,17 +272,108 @@
     expanded = expanded.includes(id) ? expanded.filter(open => open !== id) : [...expanded, id]
   }
 
-  const submit = () => {
-    send(draft)
+  // ---- `@file` -------------------------------------------------------------
+  //
+  // A file named with `@` goes with the prompt, read by the server. See
+  // `lib/mentions.js`.
+  let caret = 0
+  // Which of the files offered is marked.
+  let marked = 0
+  // An `@` whose files were waved away, by where it is.
+  let unwanted = null
+  // Paths put in by the clip: one git ignores is not in the folder's list.
+  let clipped = []
+  let offerPlace = ""
+  let writing = false
+  let leaving = false
+
+  $: mention = mentionAt(draft, caret)
+  $: offered = writing && mention && mention.from !== unwanted ? matching(mentions.files, mention.typed) : []
+  $: chosen = Math.min(marked, offered.length - 1)
+
+  const typed = input => {
+    draft = input.value
+    caret = input.selectionStart ?? draft.length
+    marked = 0
+    writing = true
+    if (!draft.includes("@")) {
+      unwanted = null
+      return
+    }
+    loadFiles()
+    const box = input.getBoundingClientRect()
+    offerPlace = `left:${box.left}px;width:${box.width}px;bottom:${window.innerHeight - box.top + 6}px`
+  }
+  const moved = input => { caret = input.selectionStart ?? 0 }
+
+  // Written in the field itself and at once, with the cursor after it: a key
+  // pressed before the next frame would land where the cursor was.
+  const write = (text, at) => {
+    draft = text
+    caret = at
+    const input = document.querySelector(".composer input")
+    if (!input) return
+    input.value = text
+    input.focus()
+    input.setSelectionRange(at, at)
+  }
+  const pick = file => {
+    if (!mention) return
+    const before = `${draft.slice(0, mention.from)}${written(file.path)} `
+    write(before + draft.slice(caret).replace(/^ /, ""), before.length)
+  }
+  const offerKey = event => {
+    if (!offered.length || event.isComposing) return
+    const by = { ArrowDown: 1, ArrowUp: -1 }[event.key]
+    const whole = mention.typed === offered[chosen].path
+    if (by) marked = Math.max(0, Math.min(offered.length - 1, chosen + by))
+    else if (event.key === "Escape") unwanted = mention.from
+    else if ((event.key === "Tab" && !event.shiftKey) || (event.key === "Enter" && !whole)) pick(offered[chosen])
+    else return
+    event.preventDefault()
+  }
+
+  const submit = async () => {
+    if (leaving || !draft.trim()) return
+    const text = draft
+    let files = []
+    if (text.includes("@")) {
+      // What it names goes along, so the names have to be here.
+      leaving = true
+      await loadFiles()
+      leaving = false
+      // Written on while they came: it is not finished.
+      if (draft !== text) return
+      files = named(text, clipped)
+    }
+    send(text, files)
     draft = ""
+    caret = 0
+    unwanted = null
+    clipped = []
+    forgetFiles()
   }
 
   const attach = () => {
-    if (!workspace.selected) return
-    const path = workspace.selected.path
-    draft = draft.includes(path) ? draft : `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${path}`
-    document.querySelector(".composer input")?.focus()
+    const path = workspace.selected?.path
+    if (!path) return
+    clipped = [...clipped, path]
+    const text = named(draft, clipped).includes(path)
+      ? draft
+      : `${draft}${draft && !draft.endsWith(" ") ? " " : ""}${written(path)} `
+    write(text, text.length)
   }
+
+  // A prompt the server refused is still the person's, unless they have begun
+  // another.
+  const takeBack = text => {
+    if (!text) return
+    state.returned = null
+    if (!draft) draft = text
+  }
+  $: takeBack(state.returned)
+  // Another session may be in another folder.
+  $: forgetFiles(workspace.base)
 
   // ---- the session's name ------------------------------------------------
   //
@@ -1068,6 +1161,9 @@
               </span>
             </div>
             <div :if="!entry.parts" class="text">{{ entry.message.text }}</div>
+            <div :each="file in entry.message.files || []" :key="file" class="with">
+              with {{ file }}{{ cutNote(file) ? `, ${cutNote(file)}` : "" }}
+            </div>
             <div :if="entry.parts" class="parts">
               <div :each="part in entry.parts" :key="part.i">
                 <!-- Its Markdown drawn, escaped first — see `helpers/markdown.js`. -->
@@ -1387,32 +1483,43 @@
          typed a prompt. -->
     <footer class="col-foot chat-foot" data-tone="dark">
       <form class="composer" @submit.prevent="submit()">
-        <!-- The file open in the content column, named in the prompt.
-             **Naming, not fusing**: `--fragment` reads a file through the
-             sandbox and puts its bytes in the turn, and the `prompt` message
-             has no field for that — adding one is a protocol version, which is
-             the pass after this one. What this does is put the path where the
-             model can ask for it with `read_file`, which is the thing the
-             person clicking already meant. See the record's *Still open*. -->
+        <!-- The file open in the content column, attached: written as the
+             `@path` that typing it would have been. -->
         <button type="button" class="clip"
                 :title="picked
-                  ? `Name ${picked.path} in the prompt`
-                  : 'Open a file in the content column first'"
-                :disabled="replaying || noProviders || !picked"
+                  ? `Attach ${picked.path} to the prompt`
+                  : 'Open a file in the content column first, or type @'"
+                :disabled="replaying || noProviders || !picked?.path"
                 @click="attach()">
           <svg class="ic"><use href="#i-clip"/></svg>
         </button>
         <input
           :value="draft"
-          @input="draft = $event.target.value"
+          @input="typed($event.target)"
+          @keydown="offerKey($event)"
+          @keyup="moved($event.target)"
+          @click="moved($event.target)"
+          @blur="writing = false"
+          autocomplete="off"
+          :aria-expanded="String(offered.length > 0)"
+          aria-controls="offered-files"
           :placeholder="noProviders
             ? 'No model is configured'
             : unreachableModel
               ? 'That model is not available'
               : proposed ? 'Approve or reject the proposed job first'
-              : (replaying ? 'Replaying a recorded session — read only' : 'Ask something…')"
+              : (replaying ? 'Replaying a recorded session — read only' : 'Ask something… @ attaches a file')"
           :disabled="replaying || !!proposed || noProviders || !!unreachableModel"
           autofocus>
+        <!-- `mousedown` and not `click`: the field keeps the focus. -->
+        <div :if="offered.length" id="offered-files" class="offered" role="listbox" :style="offerPlace">
+          <button :each="file, n in offered" :key="file.path" type="button" role="option" tabindex="-1"
+                  :class.on="n === chosen" :aria-selected="String(n === chosen)"
+                  @mousedown.prevent="pick(file)">
+            <span class="path">{{ file.path }}</span>
+            <span class="note">{{ cutNote(file.path) }}</span>
+          </button>
+        </div>
         <button :if="!running" type="submit"
                 :disabled="!draft.trim() || replaying || !!proposed || noProviders || !!unreachableModel">Send</button>
         <button :if="running" type="button" class="cancel" @click="cancel()">Cancel</button>
@@ -1858,6 +1965,7 @@
   /* With no speaker label, a question and its answer read as a pair only if
      they sit closer to each other than to the next pair. */
   article.user { margin-bottom: .45rem; }
+  .with { font-size: 11px; color: var(--luu-fg-muted); overflow-wrap: anywhere; }
   article.sending { opacity: .6; }
   .cut { font-size: 11px; margin-bottom: .2rem; }
   /* Dimmed, not hidden: it happened, and the model no longer sees it. */
@@ -1994,6 +2102,33 @@
   /* The chat's grey, in the dark foot: its ink is the chat's, not the bar's. */
   .composer input { background: var(--luu-chat-bg); color: var(--luu-chat-fg); border-color: var(--luu-chat-bg); }
   .composer input::placeholder { color: var(--luu-chat-dim); }
+  .offered {
+    position: fixed;
+    z-index: 41;
+    background: var(--luu-menu, var(--luu-raised));
+    border: 1px solid var(--luu-border-strong);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / .25);
+    padding: .3rem;
+  }
+  .offered button {
+    display: flex;
+    justify-content: space-between;
+    gap: .6rem;
+    width: 100%;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    padding: .3rem .5rem;
+    color: var(--luu-fg);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .offered button.on, .offered button:hover { background: var(--luu-menu-hover, var(--luu-sunken)); }
+  .offered .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .offered .note { flex: none; color: var(--luu-fg-muted); }
   .options {
     display: flex;
     align-items: center;

@@ -1305,7 +1305,8 @@ highlighter. A held write is shown as a diff against the file (`diff.rs`) and on
 under the turn's sandbox and says it back in `grounded` as `attached`; one that cannot be read refuses
 the prompt (`attached`). The files offered come from `GET /api/workspace/files`, git's ignored ones
 aside, and the prompts of earlier runs from `GET /api/prompts?folder=`, which reads them out of the
-stored sessions.
+stored sessions. The page's prompt has the same `@` (`web/lib/mentions.js`), its clip attaches the
+open file, and a prompt the server refuses goes back to where it was typed.
 
 It matches on every `ServerMessage` with no wildcard: a message nobody drew does not compile. A key
 answers a question only 400 ms after it appeared and after the last key, and what a model or a file

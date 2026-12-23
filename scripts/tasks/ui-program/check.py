@@ -8,6 +8,7 @@ Each check runs habits.py in its own empty directory, so nothing in DIR moves.
 import datetime
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,10 +71,12 @@ check("added twice", add + add, said, 1)
 if stage >= 2:
     got = subprocess.run([sys.executable, "-m", "unittest", "-v", "test_habits"], cwd=project,
                          capture_output=True, text=True, timeout=120)
-    ran = got.stderr.count("... ok")
+    # The runner's own count: what a test prints lands between a name and its "ok".
+    counted = re.search(r"^Ran (\d+) test", got.stderr, re.M)
+    ran = int(counted[1]) if counted else 0
     ok = got.returncode == 0 and ran >= 5
     failed += not ok
-    print(f"{'ok  ' if ok else 'FAIL'} its own tests: {ran} passed" + ("" if ok else f"\n{got.stderr[-800:]}"))
+    print(f"{'ok  ' if ok else 'FAIL'} its own tests: {ran} run" + ("" if ok else f"\n{got.stderr[-800:]}"))
 if stage >= 3:
     check("remove", [["add", "a"], ["add", "b"], ["remove", "a"]] + show, "b 0")
     check("remove an unknown one", [["remove", "nope"]], said, 1)

@@ -38,6 +38,7 @@ export const state = $reactive({
   prompt: "",             // the exact string sent to the model, last turn
   toolSpecs: "",          // the request's `tools` field beside it, native transport only
   sending: null,          // a prompt typed here that the server has not answered yet
+  returned: null,         // one the server refused, for the composer to take back
   prefix: null,           // { shared_bytes, shared_tokens, prompt_tokens } — null on turn 1
   // This turn's tool calls, in order. A call is pushed before it is checked, so
   // one that is still running (or was denied) is visible as itself rather than
@@ -237,6 +238,9 @@ export function apiHeaders() {
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
+const attachedIn = spans =>
+  (spans || []).filter(span => span.origin === "attached").map(span => span.spec)
+
 function onProtocol(message) {
   // Whatever the server says after a prompt answers it — `turn_started`, a
   // refusal, a plan held at the gate — and whichever it is draws its own
@@ -260,7 +264,19 @@ function onProtocol(message) {
       }
       break
 
+    // The files that went with the prompt. The selector's own are the
+    // inspector's to show.
+    case "grounded": {
+      const files = attachedIn(message.spans)
+      if (files.length) {
+        state.messages = state.messages.map(m =>
+          m.role === "user" && m.turn === message.turn ? { ...m, files } : m)
+      }
+      break
+    }
+
     case "turn_started": {
+      asked = null
       state.turn = message.turn
       state.status = "running"
       state.error = null
@@ -428,6 +444,11 @@ function onProtocol(message) {
     // and therefore indistinguishable from a message that never arrived.
     case "refused":
       state.refused = { request: message.request, reason: message.reason, detail: message.detail }
+      // It was not sent, so it is still being written.
+      if (message.request === "prompt" && asked) {
+        state.returned = asked
+        asked = null
+      }
       // Reconnecting cannot fix a version mismatch: the host refuses this
       // client's `hello` and closes, and the retry loop turns that into the
       // word "closed" and nothing else — which is how a page that could not
@@ -963,9 +984,13 @@ export async function connect() {
   traceSocket = open("/ws/trace", onTrace, s => { traceSocket = s })
 }
 
-export function send(text) {
+/// Sent and not yet begun or refused.
+let asked = null
+
+export function send(text, files = []) {
   if (!socket || socket.readyState !== WebSocket.OPEN || !text.trim()) return
-  socket.send(JSON.stringify({ type: "prompt", text }))
+  socket.send(JSON.stringify({ type: "prompt", text, ...(files.length ? { files } : {}) }))
+  asked = text
   // On screen now rather than when `turn_started` comes back: before this the
   // transcript waited on the server, and a server that was slow to answer
   // looked like a composer that had swallowed what was typed.
@@ -1415,6 +1440,7 @@ export async function refreshLiveSession() {
           turn: t.turn,
           role: "user",
           text: t.prompt,
+          files: attachedIn(t.code),
           job: t.job,
           task: t.job,
           reason: null,
