@@ -15,6 +15,8 @@ there needs to say so and argue with it, not route around it.
 
 - [`luu-design.md`](luu-design.md) — the design as it stands **now**. It is
   rewritten as decisions change, so it always reads as the current answer.
+- [`examples/`](examples/) — programs a model wrote through luu's page, kept as
+  it left them. Not part of the build.
 - [`RECORD/`](RECORD/) — dated proposals and the reasoning behind them,
   **append-only**. It is how the current answer was arrived at, including the
   answers that were wrong first.

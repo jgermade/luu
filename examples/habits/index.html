@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hábitos Personales</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-container">
+    <header class="app-header">
+      <div style="display: flex; flex-direction: column; gap: 0.2rem;">
+        <span class="header-label">Hoy</span>
+        <span class="header-date" id="today-text"></span>
+      </div>
+      <div class="header-ring">
+        <svg viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="36" fill="none"
+                  stroke="var(--muted)" stroke-width="5"/>
+          <circle cx="50" cy="50" r="36" fill="none"
+                  stroke="var(--accent)" stroke-width="5"
+                  class="progress-ring"/>
+          <text id="ring-text" x="50" y="50" text-anchor="middle"
+                dominant-baseline="central"
+                fill="var(--text)" font-size="24">0/3</text>
+        </svg>
+      </div>
+    </header>
+
+    <form id="addHabit" class="form">
+      <input type="text" id="habitName" placeholder="Nuevo hábito" required>
+      <button type="submit">Añadir</button>
+    </form>
+
+    <ul class="habit-list" id="habitList"></ul>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

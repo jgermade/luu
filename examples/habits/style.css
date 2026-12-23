@@ -1,0 +1,171 @@
+/* style.css – tracker de hábitos oscuro y minimalista */
+
+/* Variables de tema */
+:root {
+  --bg: #111214;
+  --card: #1e2124;
+  --accent: #00d4aa;
+  --text: #e0e0e0;
+  --muted: #666;
+  --danger: #ff5f57;
+  --circle-bg: #2a2d33;
+}
+
+/* Body – columna centrada */
+body {
+  font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+/* Contenedor principal – ancho fijo */
+.app-container {
+  width: 100%;
+  max-width: 560px;
+  padding: 1rem;
+}
+
+/* --- Cabecera --- */
+.app-header {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.app-header .header-label {
+  flex-shrink: 0;
+  font-size: 1.6rem;
+  font-weight: bold;
+  color: #fff;
+}
+.app-header .header-date {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.app-header .header-ring {
+  flex-shrink: 0;
+  width: 72px; height: 72px;
+}
+.progress-ring {
+  transform: rotate(-90deg);
+  transform-origin: 50px 50px;
+}
+
+/* ---------- Formulario ---------- */
+.form {
+  display: flex; gap: 0.5rem; width: 100%;
+  margin-bottom: 1rem;
+}
+.form input {
+  flex: 1; padding: 0.5rem; border: none; border-radius: 6px;
+  background: var(--circle-bg); color: var(--text);
+}
+.form button {
+  padding: 0 1rem; border: none; border-radius: 6px;
+  background: var(--accent); color: var(--bg);
+  cursor: pointer; font-size: 0.9rem;
+}
+.form button:hover { background: #00e6bb; }
+
+/* ---------- Lista de hábitos ---------- */
+.habit-list {
+  list-style: none; padding: 0; margin: 0;
+}
+
+/* --- Tarjeta de un hábito (fila única) --- */
+.habit-card {
+  display: flex;               /* fila horizontal */
+  align-items: center;
+  background: var(--card);
+  border-radius: 10px;
+  padding: 0.6rem 0.8rem;
+  margin-bottom: 0.8rem;
+  gap: 0.6rem;
+  transition: background 0.2s;
+}
+.habit-card:hover { background: #252930; }
+
+/* Color de la tarjeta según posición en la lista (6 colores, sin repetir) */
+.habit-card {
+  --habit-color: var(--accent); /* se sobreescribe por JS */
+}
+
+/* Botón redondo “marcar/desmarcar” */
+.mark-btn {
+  width: 30px; height: 30px; flex-shrink: 0;
+  border: 2px solid var(--muted);
+  border-radius: 50%; background: none;
+  cursor: pointer; display: flex; align-items: center;
+  justify-content: center; font-size: 1rem;
+  color: var(--text);
+  transition: border-color 0.2s;
+}
+.mark-btn.active { border-color: var(--habit-color); background: var(--habit-color); }
+.mark-btn.active::after {
+  content: "✓"; color: #111; font-size: 1rem;
+}
+
+/* Nombre del hábito (siempre texto, sin etiquetas HTML) */
+.habit-name {
+  flex: 1; white-space: nowrap; color: var(--text);
+  font-size: 0.95rem;
+}
+
+/* Semana – letras L M X J V S D (de mayor a menor) */
+.week-letters {
+  display: flex; gap: 0.2rem; margin: 0 0.4rem;
+}
+.week-letter {
+  width: 20px; height: 20px; flex-shrink: 0;
+  border: 2px solid var(--muted); border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 0.7rem; font-weight: bold;
+  transition: background 0.2s, color 0.2s;
+}
+.week-letter.done {
+  background: var(--habit-color); color: var(--bg);
+}
+
+/* Streak a la derecha */
+.streak {
+  margin-left: auto; font-size: 0.85rem; color: var(--habit-color);
+}
+
+/* Botón borrar (×) – aparece al pasar el ratón */
+.delete-btn {
+  flex-shrink: 0; width: 22px; height: 22px;
+  border: none; border-radius: 50%; background: var(--circle-bg);
+  color: var(--muted); font-size: 0.8rem; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity 0.2s;
+}
+.habit-card:hover .delete-btn { opacity: 1; }
+
+/* Responsivo – en pantallas muy estrechas apila los botones */
+@media (max-width: 480px) {
+  .mark-btn { width: 24px; height: 24px; }
+  .week-letter { width: 16px; height: 16px; font-size: 0.6rem; }
+  .delete-btn { width: 18px; height: 18px; }
+}
+@media (max-width: 520px) {
+  .habit-card {
+    flex-wrap: wrap;
+  }
+  .week-letters {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .app-container {
+    padding: 0 16px;
+    box-sizing: border-box;
+  }
+}
