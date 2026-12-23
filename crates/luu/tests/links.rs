@@ -14,13 +14,6 @@ use serde_json::Value;
 
 const ORIGIN: &str = "http://luu.test";
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the workspace root")
-}
-
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("luu-links-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -31,7 +24,7 @@ fn scratch(name: &str) -> PathBuf {
 fn luu(home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_luu"));
     command
-        .current_dir(root())
+        .current_dir(home)
         .env("LUU_HOME", home)
         .env_remove("LUU_BIND")
         .env_remove("LUU_EXPOSURE")

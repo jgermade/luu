@@ -292,6 +292,41 @@ test("an entry added while a save is on its way is kept, and is still to be save
   writeFileSync(join(home, "config.toml"), before)
 })
 
+test("localhost in a network list is ports of its own, and not the network", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${BASE}/index.html`)
+  await chooseFolder(page)
+  await page.click('.inspector .col-foot button[title="Settings"]')
+  await page.click('.modal .rail button:has-text("Policies")')
+  const pane = page.locator(".policies-pane")
+  const allow = pane.locator(".kind[data-kind='network'] .list[data-list='off'] .zone[data-zone='allow']")
+  const save = pane.locator(".section-actions button.save")
+  const before = file()
+  await allow.locator("input").fill("localhost")
+  await allow.locator("input").press("Enter")
+  await save.click()
+  await expect(save).toHaveClass(/saved/)
+  expect(file()).toMatch(/\[network\.off\]\s*allow = \["localhost"\]/)
+
+  const made = await fetch(`${BASE}/api/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ runtime: "host", lists: { network: "off" } }),
+  })
+  expect(made.ok).toBe(true)
+  const { posture } = await (await fetch(`${BASE}/api/settings`)).json()
+  expect(posture.network).toBe(false)
+  expect(posture.lists.network.name).toBe("off")
+  await page.goto(`${BASE}/index.html`)
+  await chooseFolder(page)
+  await page.getByRole("button", { name: "Permissions", exact: true }).click()
+  await page.getByRole("tab", { name: "Policies" }).click()
+  await expect(page.getByText("opens ports for itself").first()).toBeVisible()
+  await expect(page.getByText("reaches the network")).toHaveCount(0)
+
+  writeFileSync(join(home, "config.toml"), before)
+})
+
 test("the lists are edited in Settings and written to config.toml whole", async ({ page }) => {
   const errors = []
   page.on("pageerror", error => errors.push(`uncaught: ${error.message}`))

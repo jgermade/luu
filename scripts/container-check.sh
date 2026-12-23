@@ -32,6 +32,8 @@ mkdir -p "$LUU_HOME"
 
 [ -x "$luu" ] || { echo "no luu binary at $luu — cargo build --release --bin luu"; exit 1; }
 
+luu_path="$(realpath "$luu")"
+
 say() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 has() { grep -qF "$2" "$1" || { echo "expected to find: $2"; echo "--- in ---"; cat "$1"; exit 1; }; }
 hasnt() { grep -qF "$2" "$1" && { echo "did not expect: $2"; echo "--- in ---"; cat "$1"; exit 1; }; return 0; }
@@ -121,6 +123,52 @@ say "run_command, inside the container"
 cat "$work/command.txt"
 has "$work/command.txt" "[1] ← ok"
 has "$work/command.txt" "held by"
+
+# 5b. Ports of its own: a command that listens and connects to itself, with the
+#     container's network off. Without `localhost` the same command has no
+#     sockets at all. `perl` because the image has it and has no node.
+say "a command with ports of its own, inside the container"
+ports="$work/ports"
+mkdir -p "$ports"
+cat > "$ports/ports.pl" <<'PERL'
+use IO::Socket::INET;
+my $server = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1")
+  or do { print "no sockets: $!\n"; exit };
+my $client = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $server->sockport)
+  or do { print "no loopback: $!\n"; exit };
+print "reached itself\n";
+print IO::Socket::INET->new(PeerAddr => "1.1.1.1:80", Timeout => 5)
+  ? "reached the internet\n" : "nothing outside: $!\n";
+PERL
+for localhost in false true; do
+  cat > "$ports/policy.toml" <<TOML
+[worker]
+runtime = "docker"
+image = "$image"
+timeout-ms = 60000
+
+[sandbox]
+enforcement = "kernel"
+network = false
+localhost = $localhost
+commands = ["perl"]
+
+[[sandbox.paths]]
+path = "."
+access = "read-write"
+TOML
+  (cd "$ports" && "$luu_path" chat "try it" --sandbox policy.toml --mock-delay-ms 0 \
+    --record "$work/ports-$localhost.jsonl" \
+    --mock-reply '```tool
+{"name":"run_command","arguments":{"argv":["perl","ports.pl"]}}
+```' \
+    --mock-reply 'done') >"$work/ports-$localhost.txt" 2>&1 || { cat "$work/ports-$localhost.txt"; exit 1; }
+  grep "← " "$work/ports-$localhost.txt"
+done
+has "$work/ports-false.jsonl" "no sockets"
+has "$work/ports-true.jsonl" "reached itself"
+has "$work/ports-true.jsonl" "nothing outside"
+has "$work/ports-true.txt" "localhost, nothing else"
 
 # 6. The whole point of the surface work: a *session* choosing the container,
 #    the way a person does it in the browser — an image and lists in
