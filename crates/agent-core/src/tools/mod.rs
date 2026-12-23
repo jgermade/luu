@@ -604,6 +604,13 @@ fn first_call(text: &str) -> Option<(usize, usize, ToolCall)> {
         .min_by_key(|(start, _, _)| *start)
 }
 
+/// What tells a call from data where nothing else does. A web program's reply is
+/// full of `{"name": "Exercise"}`, and an object with a name and no `arguments`
+/// is that: only our own fence and the template's tag say *call* by themselves.
+fn says_arguments(call: &ToolCall) -> bool {
+    !call.arguments.is_null()
+}
+
 /// The earliest parseable ```` ```tool ```` or ```` ```json ```` block.
 fn fenced_first(text: &str) -> Option<(usize, usize, ToolCall)> {
     CALL_FENCES
@@ -611,7 +618,7 @@ fn fenced_first(text: &str) -> Option<(usize, usize, ToolCall)> {
         .filter_map(|tag| {
             let (open, body, close_end) = fenced_bounds(text, tag)?;
             let call = serde_json::from_str::<ToolCall>(body).ok()?;
-            Some((open, close_end, call))
+            (*tag == "tool" || says_arguments(&call)).then_some((open, close_end, call))
         })
         .min_by_key(|(open, _, _)| *open)
 }
@@ -794,7 +801,9 @@ fn bare_object_span(text: &str) -> Option<(usize, usize, ToolCall)> {
         .filter(|(i, c)| *c == '{' && bytes.get(i.wrapping_sub(1)).is_none_or(|b| *b != b'{'))
     {
         let mut stream = serde_json::Deserializer::from_str(&text[start..]).into_iter::<ToolCall>();
-        if let Some(Ok(call)) = stream.next() {
+        if let Some(Ok(call)) = stream.next()
+            && says_arguments(&call)
+        {
             return Some((start, start + stream.byte_offset(), call));
         }
     }
@@ -821,6 +830,23 @@ mod tests {
         let call =
             parse_call("Sure. {\"name\":\"list_dir\",\"arguments\":{\"path\":\".\"}}").unwrap();
         assert_eq!(call.name, "list_dir");
+    }
+
+    /// An API's answer, shown as an example. Four of these were run as calls, in
+    /// a session that wrote a web program.
+    #[test]
+    fn data_with_a_name_is_not_a_call() {
+        for text in [
+            "It answers:\n```json\n{\"name\": \"Exercise\", \"streak\": 1}\n```\n",
+            "```json\n{\"habits\":[{\"id\":1,\"name\":\"Exercise\"}]}\n```",
+            "`curl -d '{\"name\":\"Exercise\"}' localhost:3000/api/habits`",
+        ] {
+            assert_eq!(parse_call(text), None, "{text}");
+        }
+        let after = "```json\n{\"name\":\"Exercise\"}\n```\n\
+                     ```json\n{\"name\":\"list_dir\",\"arguments\":{}}\n```";
+        assert_eq!(parse_call(after).unwrap().name, "list_dir");
+        assert!(parse_call("```tool\n{\"name\":\"list_dir\"}\n```").is_some());
     }
 
     #[test]

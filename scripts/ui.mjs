@@ -5,7 +5,9 @@
 //
 //   node scripts/ui.mjs open [URL] [--headed]   a browser that stays open
 //   node scripts/ui.mjs see                     what the page says now
-//   node scripts/ui.mjs say "TEXT"              type it, send it, wait
+//   node scripts/ui.mjs say "TEXT"              type it, send it, wait; a tab in
+//                                               it is Tab: "fix @serv<tab>, …"
+//   node scripts/ui.mjs terminal "COMMAND"      type it in luu's terminal
 //   node scripts/ui.mjs wait [SECONDS]          until it needs somebody, or ends
 //   node scripts/ui.mjs allow [session|project] answer a held call
 //   node scripts/ui.mjs deny [session]
@@ -18,10 +20,14 @@
 //   node scripts/ui.mjs click "NAME"            a button, by the name it shows
 //   node scripts/ui.mjs fill "LABEL" "TEXT"     a field, by its label
 //   node scripts/ui.mjs shot FILE.png
+//   node scripts/ui.mjs tally                   what it took of a person so far
 //   node scripts/ui.mjs close
 //
 // Exit code: 0 done, 1 it could not be done, 2 the turn is still running when
 // the wait ran out (WAIT_S, 540 by default), 3 it waits for an answer.
+//
+// Typed a key at a time, as a person does, and written down with every click in
+// .tmp/ui.log.jsonl, which `tally` adds up. `open` begins a new one.
 //
 // More than one browser at a time: LUU_UI=NAME, on every command.
 //
@@ -29,7 +35,7 @@
 // than its own is LUU_CHROME=/path/to/chrome.
 // See RECORD/2026-12-22.a-program-through-the-page.WIP.md.
 import { spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -38,6 +44,7 @@ import { fileURLToPath } from "node:url"
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
 const { chromium } = createRequire(join(root, "tests/smoke/package.json"))("@playwright/test")
 const STATE = join(root, `.tmp/ui${process.env.LUU_UI ? `-${process.env.LUU_UI}` : ""}.json`)
+const LOG = STATE.replace(/json$/, "log.jsonl")
 const WAIT_S = Number(process.env.WAIT_S || 540)
 const [command = "see", ...args] = process.argv.slice(2)
 const fail = message => { console.error(message); process.exit(1) }
@@ -60,6 +67,7 @@ async function open() {
   if (!existsSync(portFile)) fail("the browser did not open")
   const port = readFileSync(portFile, "utf8").split("\n")[0]
   mkdirSync(dirname(STATE), { recursive: true })
+  rmSync(LOG, { force: true })
   writeFileSync(STATE, JSON.stringify({ port, pid: child.pid, profile }))
   const { browser, page } = await attach()
   await page.goto(url)
@@ -79,6 +87,49 @@ async function attach() {
   return { browser, page }
 }
 
+/** What this command asked of a person. */
+const done = { command, typed: "", keys: 0, clicks: 0 }
+
+function countClicks(page) {
+  const locator = Object.getPrototypeOf(page.locator("body"))
+  const click = locator.click
+  locator.click = async function (...how) {
+    await click.apply(this, how)
+    done.clicks++
+  }
+}
+
+/** Into whatever has the focus, a key at a time. */
+async function type(page, words) {
+  for (const key of words) {
+    // The files an `@` offers are asked for once: a person sees them come.
+    if (key === "\t") await page.locator(".offered button").first().waitFor({ timeout: 3000 }).catch(() => {})
+    await page.keyboard.press({ "\t": "Tab", "\n": "Enter", " ": "Space" }[key] || key).catch(() => page.keyboard.insertText(key))
+    await sleep(15)
+  }
+  done.typed += words
+  done.keys += [...words].length
+}
+
+// Once, and before the waiting: a command ended while it waits was still typed.
+function note() {
+  if (done.noted || !(done.keys || done.clicks)) return
+  appendFileSync(LOG, `${JSON.stringify({ at: new Date().toISOString(), ...done })}\n`)
+  done.noted = true
+}
+
+function tally() {
+  if (!existsSync(LOG)) fail("nothing was written down")
+  const all = readFileSync(LOG, "utf8").trim().split("\n").map(line => JSON.parse(line))
+  const sum = (of, what) => of.reduce((total, one) => total + what(one), 0)
+  const words = one => one.typed.split(/\s+/).filter(Boolean).length
+  const row = (name, of) =>
+    console.log(`${name.padEnd(10)} ${String(of.length).padStart(3)} times  ${String(sum(of, words)).padStart(4)} words  ${String(sum(of, one => one.keys)).padStart(5)} keys  ${String(sum(of, one => one.clicks)).padStart(3)} clicks`)
+  const kinds = [...new Set(all.map(one => one.command))]
+  for (const kind of kinds) row(kind, all.filter(one => one.command === kind))
+  row("all", all)
+}
+
 const seen = locator => locator.first().isVisible().catch(() => false)
 
 /** What the page is waiting for, in one word. */
@@ -92,6 +143,7 @@ async function phase(page) {
 }
 
 async function wait(page, seconds = WAIT_S) {
+  note()
   // A prompt just sent takes a moment to be a turn.
   await sleep(700)
   const until = Date.now() + seconds * 1000
@@ -125,9 +177,18 @@ const ACTIONS = {
     if (!args[0]) fail("say what?")
     const now = await phase(page)
     if (now !== "idle") fail(`the page is not taking a prompt: ${now}`)
-    await page.locator(".composer input").fill(args[0])
-    await page.locator('.composer button[type="submit"]').click()
+    await page.locator(".composer input").focus()
+    await type(page, `${args[0]}\n`)
     await wait(page)
+  },
+  terminal: async page => {
+    const screen = page.locator(".terminal .xterm")
+    if (!await seen(screen)) await page.locator('.foot-btn.term').last().click()
+    await screen.first().waitFor()
+    await screen.first().click()
+    await type(page, `${args[0] ?? ""}\n`)
+    await sleep(1500)
+    console.log(`--- terminal\n${await text(page.locator(".terminal .xterm-rows").first())}`)
   },
   allow: async page => {
     const question = page.locator(".chat .question").last()
@@ -172,7 +233,11 @@ const ACTIONS = {
     await (await named.count() ? named.first() : scope.getByText(args[0]).first()).click()
     await sleep(600)
   },
-  fill: async page => { await page.getByLabel(args[0]).last().fill(args[1] ?? "") },
+  fill: async page => {
+    await page.getByLabel(args[0]).last().fill("")
+    await page.getByLabel(args[0]).last().focus()
+    await type(page, args[1] ?? "")
+  },
   shot: async page => { await page.screenshot({ path: args[0] || join(root, ".tmp/ui.png") }) },
 }
 
@@ -190,8 +255,13 @@ if (command === "close") {
   rmSync(STATE)
   process.exit(0)
 }
+if (command === "tally") {
+  tally()
+  process.exit(0)
+}
 if (command !== "open" && !ACTIONS[command]) fail(`no command called ${command}: see the head of scripts/ui.mjs`)
 const { page } = command === "open" ? await open() : await attach()
+countClicks(page)
 try {
   await ACTIONS[command]?.(page)
   await see(page)
@@ -199,5 +269,6 @@ try {
   console.error(`${command}: ${error.message.split("\n")[0]}`)
   process.exitCode = 1
 }
+note()
 // The connection is dropped, never closed: the browser is the next command's.
 process.exit()

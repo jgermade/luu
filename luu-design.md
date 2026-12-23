@@ -647,7 +647,9 @@ The model never executes anything directly — it only emits a structured reques
   template tag, which arrives as content when the server did not parse it. A
   reply that mixes them is read in **text order**, earliest call first, so a
   fence later in the reply cannot shadow the blocks before it; a block whose
-  body does not parse is text and is not a call. **A call written while thinking is not a call**: the
+  body does not parse is text and is not a call. In a ```` ```json ```` block or
+  bare in the text, an object with no `arguments` is data, not a call:
+  `{"name": "Exercise"}` is what a web program's API answers. **A call written while thinking is not a call**: the
   reasoning is masked out before the reader looks (`tools::mask_thinking`),
   because that is where a model tries a call out and drops it, and the text
   itself — stored, resent, inspected — is left as the model wrote it. See
